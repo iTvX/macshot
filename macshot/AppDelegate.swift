@@ -252,12 +252,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     /// keeps Macs awake indefinitely.
     private var appNapAssertion: NSObjectProtocol?
 
-    /// Shared capture sound — loaded once, reused everywhere.
-    static let captureSound: NSSound? = {
-        let path = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif"
-        return NSSound(contentsOfFile: path, byReference: true) ?? NSSound(named: "Tink")
-    }()
-
     func applicationDidFinishLaunching(_ aNotification: Notification) {
         // Prevent multiple instances — if already running, activate the existing one and quit
         let bundleID = Bundle.main.bundleIdentifier ?? "com.itvx.macshot"
@@ -275,6 +269,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // Clear image-effect state written by a pre-June-2026 build, which
         // otherwise leaves Vivid silently applied to every capture (#345).
         EffectsMigration.runIfNeeded()
+        MicrophoneDeviceSelection.repairLegacyPreference()
 
         // Surface save failures — otherwise a capture that can't be written
         // (full disk, unmounted volume) disappears without a word.
@@ -346,13 +341,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             setMenuBarIconVisible(false)
         }
         registerHotkey()
-        // Pre-warm CoreAudio so the first capture sound doesn't stall ~1s.
-        if let sound = Self.captureSound {
-            sound.volume = 0
-            sound.play()
-            sound.stop()
-            sound.volume = 1
-        }
+        // Load the capture sound ahead of the first capture, off the main thread.
+        CaptureSound.shared.warmUp()
 
         // Listen for duplicate-launch notification to restore icon
         DistributedNotificationCenter.default().addObserver(
@@ -744,14 +734,57 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     private func applyNormalStatusBarIcon() {
         if let button = statusItem.button {
             applyPreferredIconImage(to: button)
-            // Use the NATIVE status-item menu (no custom click action). Showing
-            // the menu by synthesizing a click from the button's mouse-down
-            // action re-enters AppKit's mouse-tracking loop and can hang the main
-            // thread (which also kills the global hotkey). The menu's delegate
-            // handles modal dismissal + prewarm in menuWillOpen instead.
-            button.target = nil
-            button.action = nil
-            statusItem.menu = statusBarMenu
+            if #available(macOS 27.0, *) {
+                // macOS 27 can open the native status-item menu behind an app
+                // in a fullscreen Space (#511). Pop the same menu up ourselves
+                // after the click (see `showStatusBarMenu`). Right-click and
+                // Control-click open it too, as they do with the native menu.
+                button.target = self
+                button.action = #selector(showStatusBarMenu(_:))
+                button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            } else {
+                // Use the NATIVE status-item menu (no custom click action).
+                // Showing the menu by synthesizing a click from the button's
+                // mouse-down action re-enters AppKit's mouse-tracking loop and
+                // can hang the main thread (which also kills the global hotkey).
+                // The menu's delegate handles modal dismissal + prewarm in
+                // menuWillOpen instead.
+                button.target = nil
+                button.action = nil
+                statusItem.menu = statusBarMenu
+            }
+        }
+    }
+
+    /// macOS 27+: a status-bar click is waiting for its menu to pop up.
+    private var isStatusBarMenuPopUpPending = false
+
+    /// macOS 27+ only. Runs on mouse-up, once the button has finished tracking,
+    /// and pops the menu up on a later run-loop turn, so the menu's tracking
+    /// loop never nests inside the click (the hang described in
+    /// `applyNormalStatusBarIcon`). `menuWillOpen` still runs for a pop-up menu.
+    @objc private func showStatusBarMenu(_ button: NSStatusBarButton) {
+        guard !isStatusBarMenuPopUpPending, let window = button.window else { return }
+        let bottom = button.isFlipped ? button.bounds.maxY : button.bounds.minY
+        let leading = NSApp.userInterfaceLayoutDirection == .rightToLeft
+            ? button.bounds.maxX : button.bounds.minX
+        let anchor = window.convertPoint(toScreen: button.convert(
+            NSPoint(x: leading, y: bottom), to: nil
+        ))
+
+        // Use a screen-space anchor so AppKit does not attach the menu to
+        // the status item's window in a different Space. Wait for the click
+        // to finish before starting the menu's own mouse-tracking loop.
+        isStatusBarMenuPopUpPending = true
+        RunLoop.main.perform(inModes: [.default, .modalPanel]) { [weak self, weak button] in
+            MainActor.assumeIsolated {
+                self?.isStatusBarMenuPopUpPending = false
+                guard let self, let button, self.recordingEngine == nil,
+                      let menu = self.statusBarMenu else { return }
+                button.highlight(true)
+                defer { button.highlight(false) }
+                menu.popUp(positioning: nil, at: anchor, in: nil)
+            }
         }
     }
 
@@ -841,6 +874,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // Capture Delay submenu
         let delayItem = NSMenuItem(title: L("Capture Delay"), action: nil, keyEquivalent: "")
         delayItem.image = NSImage(systemSymbolName: "timer", accessibilityDescription: nil)
+        delayItem.keepImageVisible()
         let delaySubmenu = NSMenu()
         delaySubmenu.autoenablesItems = false
         let currentDelay = UserDefaults.standard.integer(forKey: "captureDelaySeconds")
@@ -860,12 +894,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         let recordAreaItem = NSMenuItem(title: L("Record Area"), action: #selector(recordArea), keyEquivalent: "")
         recordAreaItem.target = self
         recordAreaItem.image = NSImage(systemSymbolName: "record.circle", accessibilityDescription: nil)
+        recordAreaItem.keepImageVisible()
         HotkeyManager.applyMenuShortcut(for: .recordArea, to: recordAreaItem)
         menu.addItem(recordAreaItem)
 
         let recordScreenItem = NSMenuItem(title: L("Record Screen"), action: #selector(recordFullScreen), keyEquivalent: "")
         recordScreenItem.target = self
         recordScreenItem.image = NSImage(systemSymbolName: "menubar.dock.rectangle", accessibilityDescription: nil)
+        recordScreenItem.keepImageVisible()
         HotkeyManager.applyMenuShortcut(for: .recordScreen, to: recordScreenItem)
         menu.addItem(recordScreenItem)
 
@@ -938,8 +974,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         menu.delegate = self  // menuWillOpen dismisses any modal + prewarms capture
         statusBarMenu = menu
         // Re-attach to the status item unless we're in recording mode (which owns
-        // the icon and uses a custom stop action with no menu).
-        if recordingEngine == nil {
+        // the icon and uses a custom stop action with no menu). macOS 27 pops the
+        // menu up from the button action instead (see `applyNormalStatusBarIcon`).
+        if #unavailable(macOS 27.0), recordingEngine == nil {
             statusItem?.menu = menu
         }
     }
@@ -958,6 +995,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         let item = NSMenuItem(title: itemID.title, action: action, keyEquivalent: "")
         item.target = self
         item.image = NSImage(systemSymbolName: itemID.symbolName, accessibilityDescription: nil)
+        item.keepImageVisible()
         HotkeyManager.applyMenuShortcut(for: itemID.hotkeySlot, to: item)
         return item
     }
@@ -1501,13 +1539,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
                         if !isFirst { self.refocusOverlay(among: controllers, installed: progressive.installed) }
                     })
             }
-            if let captures, progressive.shownAny {
+            let remaining = controllers.filter { !progressive.installed.contains(ObjectIdentifier($0)) }
+            if let captures, progressive.shownAny, remaining.isEmpty {
                 trace?.mark("background screenshot end count=\(captures.count) (progressive)")
                 return
             }
             // No SCK result, or some displays failed after others were already
-            // shown: capture the rest with the fallback and install only those.
-            let remaining = controllers.filter { !progressive.installed.contains(ObjectIdentifier($0)) }
+            // shown (SCK may still have captured them through its content-filter
+            // path): install only the displays not yet shown.
             let finalCaptures = captures ?? ScreenCaptureManager.captureAllScreensImmediately(
                 context: captureContext,
                 timing: { label in trace?.mark(label) })
@@ -1516,15 +1555,26 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
                 guard let self = self, self.isCapturing,
                       self.captureSessionID == sessionID else { return }
                 if progressive.shownAny {
+                    // Only displays this fallback actually captured. With none,
+                    // keep the overlays already shown: an empty install would
+                    // end the capture the user is working in.
+                    let fallback = finalCaptures.filter { capture in remaining.contains { $0.screen == capture.screen } }
+                    let covered = remaining.filter { controller in fallback.contains { $0.screen == controller.screen } }
+                    guard !covered.isEmpty else {
+                        trace?.mark("fallback covered none of the remaining displays")
+                        return
+                    }
                     self.installAndShowOverlays(
-                        captures: finalCaptures.filter { capture in remaining.contains { $0.screen == capture.screen } },
-                        controllers: remaining,
+                        captures: fallback,
+                        controllers: covered,
                         mouseScreen: mouseScreen,
                         applyFullScreen: didApplyFullScreen,
                         applyFullScreenRecord: didApplyFullScreenRecord,
                         autoStartRecord: didApplyFullScreenRecordAutoStart,
                         markInteractive: false)
-                    self.refocusOverlay(among: controllers, installed: nil)
+                    // Only overlays that are actually showing a capture may take focus.
+                    self.refocusOverlay(among: controllers,
+                                        installed: progressive.installed.union(covered.map { ObjectIdentifier($0) }))
                     return
                 }
                 self.installAndShowOverlays(
@@ -2124,8 +2174,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     private func playCopySound() {
         let soundEnabled = UserDefaults.standard.object(forKey: "playCopySound") as? Bool ?? true
         guard soundEnabled else { return }
-        Self.captureSound?.stop()
-        Self.captureSound?.play()
+        CaptureSound.shared.play()
     }
 
     func runOCR(on image: NSImage) {
@@ -3027,6 +3076,11 @@ extension AppDelegate: OverlayWindowControllerDelegate {
         statusItem.menu = nil
         statusItem.button?.target = self
         statusItem.button?.action = #selector(stopRecording)
+        if #available(macOS 27.0, *) {
+            // The normal macOS 27 icon also acts on right-click; stopping a take
+            // stays left-click only, as on earlier versions.
+            statusItem.button?.sendAction(on: .leftMouseUp)
+        }
     }
 
     private func exitRecordingMenuBarMode() {
@@ -3513,8 +3567,7 @@ extension AppDelegate: NSMenuDelegate {
 
         let soundEnabled = UserDefaults.standard.object(forKey: "playCopySound") as? Bool ?? true
         if soundEnabled {
-            Self.captureSound?.stop()
-            Self.captureSound?.play()
+            CaptureSound.shared.play()
         }
     }
 

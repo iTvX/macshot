@@ -25,7 +25,6 @@ enum FactorySettings {
     static var preferences: [String: Any] {
         var values: [String: Any] = [
             "SUEnableAutomaticChecks": true,
-            "captureExcludedApplications": [["bundleIdentifier": "com.itvx.lotus", "displayName": "Lotus"]],
             "disableSelectionOutsideShadow": true,
             "enabledActions": Array(1001...1013),
             "enabledTools": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18],

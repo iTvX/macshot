@@ -13,7 +13,7 @@ UserDefaults plist.
 | Capture Screen / Record Area shortcuts | Unassigned |
 | History shortcut | Command-Shift-H |
 | Other global shortcuts | Unassigned |
-| Capture exclusions | Lotus (`com.itvx.lotus`) |
+| Capture exclusions | None; applications can be added in Settings |
 | OCR result | Copy to clipboard only |
 | Capture sound | Off |
 | Darkening outside the selected area | Off |

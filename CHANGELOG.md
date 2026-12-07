@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.3.5 — upstream 4.4/4.5 fixes (fork, 2026-12-07)
+
+- New installations no longer exclude any application from captures by default. Capture exclusions stay available in Settings, and existing installations keep their list.
+- OCR on macOS 27 no longer hangs or comes back empty: each attempt is bounded and falls back to fast recognition. Chinese, Japanese and other non-Latin text on lines that also contain English is no longer garbled. (upstream #439, #462)
+- Capture OCR now runs with every way of selecting (right-click, F and R included), shows a spinner while it works, and ignores clicks and keys other than Escape until the text arrives. (upstream #302, #440)
+- One copy is one clipboard change, so clipboard managers such as Maccy, Raycast and Paste no longer record each screenshot twice. (upstream #483)
+- A trackpad double-tap drag draws instead of copying the capture, and Command-C sent by text selection or translation utilities right after a drag no longer confirms the capture. (upstream #467, #477)
+- Main display captures no longer come out as a 1x image in the corner of a 2x canvas on some macOS 27 setups; displays already shown stay up if the fallback can't capture the rest. (upstream #499, #500)
+- On macOS 27 the menu bar menu opens in front of full-screen apps (right-click opens it too) and the capture and record items keep their icons. (upstream #511, #313)
+- The text tool shows a plain T instead of the localized "format" glyph on Chinese and Japanese systems. (upstream #485)
+- Pipes (`|`) from window titles are replaced in filenames, and the capture sound no longer freezes macshot with a slow audio device. (upstream #505, #418)
+- Recording: stale microphone selections resolve to the current default and the level meter follows the selected microphone; a full audio queue drops the oldest audio instead of aborting the take; a silent system track no longer starves the microphone; exported audio plays correctly in FFmpeg-based players; exports start playing before they have fully downloaded. (upstream #444, #449, #452, #456)
+
 ## 4.3.4 — scroll capture rework (fork, 2026-10-06)
 
 - Scroll smoothly while capturing: scroll capture no longer installs a system-wide mouse-moved filter on the main thread, which held back every scroll, pointer and click event whenever the main thread was busy. Frame grabs, matching and stitching now run on background queues.
