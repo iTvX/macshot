@@ -246,7 +246,12 @@ class ToolbarStripView: ToolbarSurfaceView {
             item.representedObject = MenuSelection(button.action)
             item.state = button.isOn ? .on : .off
             if let symbol = button.sfSymbol {
-                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                if let custom = ToolbarButtonView.customIcon(named: symbol, pointSize: 13, color: .black) {
+                    custom.isTemplate = true
+                    item.image = custom
+                } else {
+                    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                }
             }
             if button.hasContextMenu {
                 let submenu = NSMenu()

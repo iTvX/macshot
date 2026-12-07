@@ -112,8 +112,8 @@ class ToolbarButtonView: NSView {
         let key = Self.cacheKey(name: name, pointSize: pointSize, color: color)
         if let cached = Self.iconCache[key] { return cached }
         let img: NSImage?
-        if name == "_custom.checkerboard" {
-            img = Self.checkerboardIcon(color: color)
+        if let custom = Self.customIcon(named: name, pointSize: pointSize, color: color) {
+            img = custom
         } else {
             let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
             if let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
@@ -426,7 +426,33 @@ class ToolbarButtonView: NSView {
         addCursorRect(bounds, cursor: .arrow)
     }
 
-    // MARK: - Custom checkerboard icon
+    // MARK: - Custom icons
+
+    /// Icons drawn in code instead of SF Symbols, for names starting with
+    /// "_custom.". Nil for any other name.
+    static func customIcon(named name: String, pointSize: CGFloat, color: NSColor) -> NSImage? {
+        switch name {
+        case "_custom.checkerboard": return checkerboardIcon(color: color)
+        case "_custom.text": return textIcon(pointSize: pointSize, color: color)
+        default: return nil
+        }
+    }
+
+    /// A plain "T" for the text tool. The SF Symbol "textformat" is localized by
+    /// system language: it reads "Aa" in English but shows the Chinese characters
+    /// for "format" on Chinese systems and "あぁ" on Japanese ones.
+    private static func textIcon(pointSize: CGFloat, color: NSColor) -> NSImage {
+        let side = ceil(pointSize * 1.15)
+        return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            let text = NSAttributedString(string: "T", attributes: [
+                .font: NSFont.systemFont(ofSize: pointSize * 1.2, weight: .regular),
+                .foregroundColor: color,
+            ])
+            let bounds = text.boundingRect(with: rect.size, options: [.usesLineFragmentOrigin])
+            text.draw(at: NSPoint(x: rect.midX - bounds.width / 2, y: rect.midY - bounds.height / 2))
+            return true
+        }
+    }
 
     /// Generate a checkerboard icon matching the style of SF Symbols, tinted with the given color.
     /// The result is a rounded square with a 4x4 checkerboard pattern.
