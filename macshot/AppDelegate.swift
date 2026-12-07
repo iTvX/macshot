@@ -1501,13 +1501,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
                         if !isFirst { self.refocusOverlay(among: controllers, installed: progressive.installed) }
                     })
             }
-            if let captures, progressive.shownAny {
+            let remaining = controllers.filter { !progressive.installed.contains(ObjectIdentifier($0)) }
+            if let captures, progressive.shownAny, remaining.isEmpty {
                 trace?.mark("background screenshot end count=\(captures.count) (progressive)")
                 return
             }
             // No SCK result, or some displays failed after others were already
-            // shown: capture the rest with the fallback and install only those.
-            let remaining = controllers.filter { !progressive.installed.contains(ObjectIdentifier($0)) }
+            // shown (SCK may still have captured them through its content-filter
+            // path): install only the displays not yet shown.
             let finalCaptures = captures ?? ScreenCaptureManager.captureAllScreensImmediately(
                 context: captureContext,
                 timing: { label in trace?.mark(label) })
@@ -1516,15 +1517,26 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
                 guard let self = self, self.isCapturing,
                       self.captureSessionID == sessionID else { return }
                 if progressive.shownAny {
+                    // Only displays this fallback actually captured. With none,
+                    // keep the overlays already shown: an empty install would
+                    // end the capture the user is working in.
+                    let fallback = finalCaptures.filter { capture in remaining.contains { $0.screen == capture.screen } }
+                    let covered = remaining.filter { controller in fallback.contains { $0.screen == controller.screen } }
+                    guard !covered.isEmpty else {
+                        trace?.mark("fallback covered none of the remaining displays")
+                        return
+                    }
                     self.installAndShowOverlays(
-                        captures: finalCaptures.filter { capture in remaining.contains { $0.screen == capture.screen } },
-                        controllers: remaining,
+                        captures: fallback,
+                        controllers: covered,
                         mouseScreen: mouseScreen,
                         applyFullScreen: didApplyFullScreen,
                         applyFullScreenRecord: didApplyFullScreenRecord,
                         autoStartRecord: didApplyFullScreenRecordAutoStart,
                         markInteractive: false)
-                    self.refocusOverlay(among: controllers, installed: nil)
+                    // Only overlays that are actually showing a capture may take focus.
+                    self.refocusOverlay(among: controllers,
+                                        installed: progressive.installed.union(covered.map { ObjectIdentifier($0) }))
                     return
                 }
                 self.installAndShowOverlays(
