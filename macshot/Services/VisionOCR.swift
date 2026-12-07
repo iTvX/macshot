@@ -208,7 +208,7 @@ final class OCRRecognitionSession: @unchecked Sendable {
         var errorDescription: String? { "Text recognition timed out. Please try again." }
     }
 
-    private let queue = DispatchQueue(label: "com.sw33tlie.macshot.ocr", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "macshot.ocr", qos: .userInitiated)
     private let timeout: TimeInterval
     nonisolated(unsafe) private let startAttempt: StartAttempt
     nonisolated(unsafe) private var completion: (([OCRTextObservation], Error?) -> Void)?

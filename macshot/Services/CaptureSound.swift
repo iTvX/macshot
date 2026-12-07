@@ -13,7 +13,7 @@ nonisolated final class CaptureSound: @unchecked Sendable {
 
     static let shared = CaptureSound(start: CaptureSound.playerStart())
 
-    private let queue = DispatchQueue(label: "com.sw33tlie.macshot.capture-sound", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "macshot.capture-sound", qos: .userInitiated)
     /// Runs on `queue`: (re)starts the sound from the beginning, or only
     /// prepares it when `prepareOnly` is true.
     private let start: (_ prepareOnly: Bool) -> Void
