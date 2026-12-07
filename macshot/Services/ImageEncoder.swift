@@ -274,11 +274,21 @@ enum ImageEncoder {
         representations: [(type: NSPasteboard.PasteboardType, data: Data)],
         backingURL: URL? = nil
     ) {
-        pasteboard.clearContents()
-        if let backingURL, pasteboard.writeObjects([backingURL as NSURL]) {
-            pasteboard.addTypes(representations.map(\.type), owner: nil)
+        // Each copy must be exactly one clipboard change: clipboard managers that
+        // watch changeCount (Maccy, Raycast, Paste) record every change (#483).
+        // declareTypes clears the pasteboard itself, so a clearContents() before it
+        // would count twice. writeObjects appends instead, so the optional Finder
+        // file item gets its own clear; addTypes extends that same change.
+        let types = representations.map(\.type)
+        if let backingURL {
+            pasteboard.clearContents()
+            if pasteboard.writeObjects([backingURL as NSURL]) {
+                pasteboard.addTypes(types, owner: nil)
+            } else {
+                pasteboard.declareTypes(types, owner: nil)
+            }
         } else {
-            pasteboard.declareTypes(representations.map(\.type), owner: nil)
+            pasteboard.declareTypes(types, owner: nil)
         }
         for representation in representations {
             pasteboard.setData(representation.data, forType: representation.type)
