@@ -1905,6 +1905,7 @@ private final class VideoEditorView: NSView {
         session.metadata = VideoFrameCadence.metadata(for: sourceFrameDuration)
         session.outputURL = outputURL
         session.outputFileType = .mp4
+        session.shouldOptimizeForNetworkUse = true   // fast start (#452)
 
         if needsScale || hasEffects || hasFreeze {
             guard let srcVideoTrack = asset.tracks(withMediaType: .video).first,
