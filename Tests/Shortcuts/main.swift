@@ -42,7 +42,8 @@ for binding in Binding.all {
         check(factoryChords.insert("\(chord.0):\(chord.1)").inserted, "no duplicate factory shortcuts")
     }
 }
-check(CaptureExclusionStore.applications.map(\.bundleIdentifier) == ["com.itvx.lotus"], "factory Lotus exclusion")
+check(FactorySettings.preferences[CaptureExclusionStore.defaultsKey] == nil
+      && !CaptureExclusionStore.hasConfiguredApplications, "factory profile excludes no applications")
 check(!defaults.bool(forKey: "playCopySound") && defaults.integer(forKey: "ocrAction") == 2, "factory capture behavior")
 check(defaults.bool(forKey: "launchAtLogin") && defaults.bool(forKey: "disableSelectionOutsideShadow"), "factory application and selection preferences")
 check(FactorySettings.preferences.keys.allSatisfy(SettingsPortability.isPortable), "factory profile contains only portable preferences")
@@ -51,7 +52,7 @@ check(!SettingsPortability.isPortable(FactorySettings.pendingLoginItemKey), "log
 check(defaults.bool(forKey: FactorySettings.pendingLoginItemKey), "first launch schedules login registration")
 check(defaults.bool(forKey: "SUEnableAutomaticChecks"), "factory automatic update preference is applied")
 defaults.set(true, forKey: "playCopySound")
-defaults.removeObject(forKey: "captureExcludedApplications")
+defaults.removeObject(forKey: "windowSnapEnabled")
 let customizedFactoryDomain = defaults.persistentDomain(forName: domain)! as NSDictionary
 check(!FactorySettings.installIfNeeded(defaults: defaults, domainName: domain), "factory profile is installed once")
 check(customizedFactoryDomain.isEqual(to: defaults.persistentDomain(forName: domain)!), "relaunch preserves changes and removed keys")

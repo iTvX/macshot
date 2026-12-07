@@ -47,7 +47,7 @@ final class RecordingConfigurationTests: XCTestCase {
     }
 
     func testApplicationExclusionsAreFrozenWithTheRecordingConfiguration() throws {
-        var excluded = ["com.itvx.lotus"]
+        var excluded = ["org.example.Excluded"]
         let config = try RecordingConfiguration(displayID: 42,
             rect: CGRect(x: 0, y: 0, width: 100, height: 100),
             displayBounds: CGRect(x: 0, y: 0, width: 200, height: 200),
@@ -55,7 +55,7 @@ final class RecordingConfigurationTests: XCTestCase {
             microphoneDeviceID: nil, excludedWindows: [123],
             excludedApplicationIdentifiers: excluded, filename: "Test")
         excluded.removeAll()
-        XCTAssertEqual(config.excludedApplicationIdentifiers, ["com.itvx.lotus"])
+        XCTAssertEqual(config.excludedApplicationIdentifiers, ["org.example.Excluded"])
         XCTAssertEqual(config.excludedWindows, [123])
     }
 
