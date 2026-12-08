@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.7 — scroll capture stays on the captured window (fork, 2026-12-07)
+
+- If another app's window comes in front of the window being scroll-captured, its frames are no longer stitched into the image and Auto Scroll no longer scrolls it. The capture waits, the HUD says another window is in the way, and it carries on once the captured window is back. Previously the covering window (a chat, a document) was scrolled and stitched into the page.
+- If another window jumps in front just as the capture hands focus to the captured window, focus is handed over again instead of starting the image from the window in front.
+
 ## 4.3.6 — scroll capture stitching from upstream (fork, 2026-12-07)
 
 - Scroll capture now places frames with upstream macshot's frame matcher. Sticky headers that appear while scrolling (GitHub's file header, MDN), sticky sidebars and tables of contents, cookie and consent panels and playing videos appear once, instead of ending the capture after the first screen or repeating down the image. On recorded real pages, 18 of 24 sequences at 2x and 10 of 11 at 1x now match the scrolled distance (previously 5 and 0).
