@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.3.6 — scroll capture stitching from upstream (fork, 2026-12-07)
+
+- Scroll capture now places frames with upstream macshot's frame matcher. Sticky headers that appear while scrolling (GitHub's file header, MDN), sticky sidebars and tables of contents, cookie and consent panels and playing videos appear once, instead of ending the capture after the first screen or repeating down the image. On recorded real pages, 18 of 24 sequences at 2x and 10 of 11 at 1x now match the scrolled distance (previously 5 and 0).
+- The fork's capture stays as it was: scrolling isn't held back, the captured window gets focus without a click, Auto Scroll, the live preview, and frames are never glued across a gap ("scroll back a little"). The page is built in place, so tall captures don't slow down.
+- A small final scroll is no longer dropped, translucent bottom bars stay out of the strips, and the mouse pointer is kept out of the image.
+- Auto Scroll takes smaller steps (20–40 % of the scrolling area, 33 % by default) so busy pages keep enough overlap to align; it is slower than before.
+
 ## 4.3.5 — upstream 4.4/4.5 fixes (fork, 2026-12-07)
 
 - New installations no longer exclude any application from captures by default. Capture exclusions stay available in Settings, and existing installations keep their list.
