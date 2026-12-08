@@ -9,10 +9,12 @@ final class ScrollStitcherTests: XCTestCase {
 
     // MARK: - Synthetic page
 
-    /// A page `rows` tall, viewed `height` rows at a time.
+    /// A page `rows` tall, viewed `height` rows at a time. The viewport is as
+    /// large as a small real selection: the matcher needs some width and
+    /// height to tell what scrolls from what doesn't.
     struct Page {
-        var width = 160
-        var height = 240
+        var width = 360
+        var height = 400
         var header = 0
         var footer = 0
         var scrollbar = 10
@@ -97,29 +99,29 @@ final class ScrollStitcherTests: XCTestCase {
                            decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
         }
 
-        func frame(at position: Int, tweak: ((Int, Int, inout (UInt8, UInt8, UInt8)) -> Void)? = nil) -> ScrollFrameAnalyzer.Frame {
-            ScrollFrameAnalyzer.frame(from: image(at: position, tweak: tweak))!
+        /// The frame as the engine hands it to the stitcher: normalised.
+        func frame(at position: Int, rowPadding: Int = 0,
+                   tweak: ((Int, Int, inout (UInt8, UInt8, UInt8)) -> Void)? = nil) -> CGImage {
+            ScrollFrameAnalyzer.frame(from: image(at: position, rowPadding: rowPadding, tweak: tweak))!.makeImage()!
         }
     }
 
-    private func makeStitcher(_ page: Page, maximumHeight: Int = 100_000, separatesFooter: Bool = true,
-                              previewWidth: Int = 40) throws -> ScrollStitcher {
+    private func makeStitcher(_ page: Page, at position: Int = 0, maximumHeight: Int = 100_000,
+                              handlesPinnedContent: Bool = true, previewWidth: Int = 40) throws -> ScrollStitcher {
         let configuration = ScrollStitcher.Configuration(
-            maximumHeight: maximumHeight, separatesPinnedFooter: separatesFooter,
-            scrollbarAllowance: page.scrollbar + 2, previewWidth: previewWidth)
-        return try XCTUnwrap(ScrollStitcher(firstFrame: page.frame(at: 0), configuration: configuration))
+            maximumHeight: maximumHeight, handlesPinnedContent: handlesPinnedContent, previewWidth: previewWidth)
+        return try XCTUnwrap(ScrollStitcher(firstFrame: page.frame(at: position), configuration: configuration))
     }
 
     @discardableResult
     private func feed(_ stitcher: ScrollStitcher, _ page: Page, position: Int,
                       tweak: ((Int, Int, inout (UInt8, UInt8, UInt8)) -> Void)? = nil) -> ScrollStitcher.Outcome {
-        let frame = page.frame(at: position, tweak: tweak)
-        return stitcher.process(frame, signature: stitcher.signature(for: frame))
+        stitcher.process(page.frame(at: position, tweak: tweak))
     }
 
     /// The frame was placed `step` rows further down. How many rows that adds
-    /// depends on what came before (nothing is added until the pinned rows
-    /// are known), so only the final image is checked for those.
+    /// depends on what came before (small moves accumulate before a strip is
+    /// added), so only the final image is checked for those.
     private func assertMoved(_ outcome: ScrollStitcher.Outcome, by step: Int,
                              file: StaticString = #filePath, line: UInt = #line) {
         guard case .scrolled(let shift, _) = outcome else {
@@ -168,9 +170,10 @@ final class ScrollStitcherTests: XCTestCase {
             position += step
             assertMoved(feed(stitcher, page, position: position), by: step)
         }
-        XCTAssertEqual(stitcher.footerHeight, 30)
-        XCTAssertEqual(stitcher.headerHeight, 24)
-        XCTAssertEqual(stitcher.scrollingHeight, page.height - 24 - 30)
+        XCTAssertLessThanOrEqual(stitcher.scrollingHeight, page.height - 24 - 30,
+                                 "the pinned header and footer don't follow the scroll")
+        XCTAssertGreaterThanOrEqual(stitcher.scrollingHeight, (page.height - 24 - 30) * 3 / 4,
+                                    "Auto Scroll's room: the scrolling part, not just the last step's overlap")
         try assertStitched(stitcher.makeImage(), page, furthest: position)
     }
 
@@ -191,7 +194,10 @@ final class ScrollStitcherTests: XCTestCase {
         page.footer = 16
         let stitcher = try makeStitcher(page)
         // Down, back up past the start, down again beyond the furthest point.
-        for position in [100, 220, 140, 30, 0, 90, 260, 400, 330, 480] {
+        // Back up in steps a grab apart sees while the page is moving: a jump
+        // back by much of the frame while scrolling down is refused as
+        // implausible (look-alike content fakes it).
+        for position in [100, 220, 160, 100, 40, 0, 60, 130, 260, 400, 340, 480] {
             let outcome = feed(stitcher, page, position: position)
             if case .scrolled = outcome {} else { XCTFail("position \(position): \(outcome)") }
         }
@@ -200,12 +206,8 @@ final class ScrollStitcherTests: XCTestCase {
 
     func testScrollingAboveTheFirstFrameAddsNothing() throws {
         let page = Page()
-        let configuration = ScrollStitcher.Configuration(
-            maximumHeight: 100_000, separatesPinnedFooter: true, scrollbarAllowance: 12, previewWidth: 0)
-        let stitcher = try XCTUnwrap(ScrollStitcher(firstFrame: page.frame(at: 500), configuration: configuration))
-        let frame = page.frame(at: 420)
-        XCTAssertEqual(stitcher.process(frame, signature: stitcher.signature(for: frame)),
-                       .scrolled(shift: -80, appendedRows: 0))
+        let stitcher = try makeStitcher(page, at: 500, previewWidth: 0)
+        XCTAssertEqual(stitcher.process(page.frame(at: 420)), .scrolled(shift: -80, appendedRows: 0))
         XCTAssertEqual(stitcher.outputHeight, page.height)
     }
 
@@ -216,6 +218,8 @@ final class ScrollStitcherTests: XCTestCase {
         feed(stitcher, page, position: 100)
         // Further than a screen in one go: no overlap with the last frame.
         XCTAssertEqual(feed(stitcher, page, position: 100 + page.height + 40), .lost)
+        XCTAssertFalse(stitcher.isLost, "one unmatched frame may be a transient")
+        XCTAssertEqual(feed(stitcher, page, position: 100 + page.height + 90), .lost)
         XCTAssertTrue(stitcher.isLost)
         XCTAssertEqual(stitcher.outputHeight, 100 + page.height, "nothing may be glued on across the gap")
         // Scrolling back to where the last placed frame overlaps carries on.
@@ -251,39 +255,40 @@ final class ScrollStitcherTests: XCTestCase {
             position += step
             feed(stitcher, page, position: position)
         }
-        XCTAssertEqual(stitcher.footerHeight, 36, "a bar showing the page through it is still a footer")
         try assertStitched(stitcher.makeImage(), page, furthest: position)
     }
 
-    func testASlowStartStillFindsATranslucentFooter() throws {
-        // A pixel or two per grab barely changes a translucent bar, so the
-        // pinned rows wait until the page has moved far enough from the start.
+    func testASlowStartAccumulatesAndStitchesExactly() throws {
+        // A pixel or two per grab: small moves gather against the same frame
+        // until one strip is worth adding, and each still reports its own move.
         var page = Page()
         page.footer = 30
-        page.translucentFooter = true
         let stitcher = try makeStitcher(page)
         var position = 0
-        for step in [1, 1, 2, 3, 5, 8] {
+        for step in [1, 1, 2, 3, 5] {
             position += step
             XCTAssertEqual(feed(stitcher, page, position: position), .scrolled(shift: step, appendedRows: 0),
-                           "nothing is appended before the pinned rows are known")
+                           "too little to add a strip yet")
         }
-        XCTAssertNil(stitcher.footerHeight)
+        position += 8
+        XCTAssertEqual(feed(stitcher, page, position: position), .scrolled(shift: 8, appendedRows: 20),
+                       "together the small moves are worth a strip")
         position += 40
-        XCTAssertEqual(feed(stitcher, page, position: position), .scrolled(shift: 40, appendedRows: 60))
-        XCTAssertEqual(stitcher.footerHeight, 30)
+        assertMoved(feed(stitcher, page, position: position), by: 40)
         position += 75
         feed(stitcher, page, position: position)
         try assertStitched(stitcher.makeImage(), page, furthest: position)
     }
 
-    func testOnlyAFewPixelsOfScrollingKeepTheFirstFrame() throws {
+    func testASmallFinalScrollStillReachesTheImage() throws {
+        // Too little to append on its own, but the capture ends there.
         var page = Page()
         page.footer = 20
         let stitcher = try makeStitcher(page)
-        feed(stitcher, page, position: 3)
-        feed(stitcher, page, position: 5)
-        try assertStitched(stitcher.makeImage(), page, furthest: 0)
+        feed(stitcher, page, position: 120)
+        feed(stitcher, page, position: 123)
+        feed(stitcher, page, position: 125)
+        try assertStitched(stitcher.makeImage(), page, furthest: 125)
     }
 
     func testASidebarInTheSelectionDoesNotBreakStitching() throws {
@@ -361,12 +366,13 @@ final class ScrollStitcherTests: XCTestCase {
         try assertStitched(stitcher.makeImage(), page, furthest: 0)
     }
 
-    func testFooterSeparationCanBeTurnedOff() throws {
+    func testPinnedContentHandlingCanBeTurnedOff() throws {
         var page = Page()
         page.footer = 20
-        let stitcher = try makeStitcher(page, separatesFooter: false)
-        feed(stitcher, page, position: 90)
-        XCTAssertEqual(stitcher.footerHeight, 0)
+        let stitcher = try makeStitcher(page, handlesPinnedContent: false)
+        XCTAssertEqual(feed(stitcher, page, position: 90), .scrolled(shift: 90, appendedRows: 90),
+                       "every row of the frame is stitched as captured, footer included")
+        XCTAssertEqual(try XCTUnwrap(stitcher.makeImage()).height, page.height + 90)
     }
 
     func testFramesOfAnotherSizeAreRejected() throws {
@@ -374,23 +380,20 @@ final class ScrollStitcherTests: XCTestCase {
         let stitcher = try makeStitcher(page)
         var other = page
         other.height = 200
-        let frame = other.frame(at: 10)
-        XCTAssertEqual(stitcher.process(frame, signature: stitcher.signature(for: frame)), .rejected)
+        XCTAssertEqual(stitcher.process(other.frame(at: 10)), .rejected)
         XCTAssertEqual(stitcher.outputHeight, page.height)
     }
 
     func testPaddedRowsStitchLikeTightOnes() throws {
         var page = Page()
         page.footer = 18
-        let configuration = ScrollStitcher.Configuration(
-            maximumHeight: 100_000, separatesPinnedFooter: true, scrollbarAllowance: 12, previewWidth: 0)
-        let first = try XCTUnwrap(ScrollFrameAnalyzer.frame(from: page.image(at: 0, rowPadding: 52)))
+        let configuration = ScrollStitcher.Configuration(maximumHeight: 100_000, handlesPinnedContent: true, previewWidth: 0)
+        let first = page.frame(at: 0, rowPadding: 52)
         XCTAssertEqual(first.bytesPerRow, page.width * 4 + 52, "already-native frames keep their stride")
         let stitcher = try XCTUnwrap(ScrollStitcher(firstFrame: first, configuration: configuration))
         for position in [70, 140, 260] {
-            let frame = try XCTUnwrap(ScrollFrameAnalyzer.frame(from: page.image(at: position, rowPadding: 52)))
-            XCTAssertEqual(stitcher.process(frame, signature: stitcher.signature(for: frame)),
-                           .scrolled(shift: position == 260 ? 120 : 70, appendedRows: position == 260 ? 120 : 70))
+            let step = position == 260 ? 120 : 70
+            assertMoved(stitcher.process(page.frame(at: position, rowPadding: 52)), by: step)
         }
         try assertStitched(stitcher.makeImage(), page, furthest: 260)
     }
@@ -418,7 +421,7 @@ final class ScrollStitcherTests: XCTestCase {
         var page = Page()
         page.header = 16
         page.footer = 24
-        let engine = ScrollCaptureEngine(heightPreference: 0, separatesPinnedFooter: true,
+        let engine = ScrollCaptureEngine(heightPreference: 0, handlesPinnedContent: true,
                                          scrollbarAllowance: 12, previewWidth: 40)
         _ = await engine.ingest(page.image(at: 0), stitch: false)
         let second = await engine.ingest(page.image(at: 0), stitch: false)
@@ -429,7 +432,7 @@ final class ScrollStitcherTests: XCTestCase {
         for step in [90, 45, 160] {
             position += step
             let report = await engine.ingest(page.image(at: position), stitch: true)
-            XCTAssertEqual(report.outcome, .scrolled(shift: step, appendedRows: step))
+            assertMoved(try XCTUnwrap(report.outcome), by: step)
             XCTAssertFalse(report.isSettled)
         }
         let image = await engine.finish()
@@ -440,7 +443,7 @@ final class ScrollStitcherTests: XCTestCase {
 
     func testADiscardedEngineIgnoresEverything() async throws {
         let page = Page()
-        let engine = ScrollCaptureEngine(heightPreference: 0, separatesPinnedFooter: true,
+        let engine = ScrollCaptureEngine(heightPreference: 0, handlesPinnedContent: true,
                                          scrollbarAllowance: 12, previewWidth: 0)
         _ = await engine.ingest(page.image(at: 0), stitch: false)
         _ = await engine.beginWithLatest()

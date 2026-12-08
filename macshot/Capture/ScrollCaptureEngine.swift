@@ -71,23 +71,30 @@ nonisolated final class ScrollCaptureEngine: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "macshot.scrollcapture.stitch", qos: .userInitiated)
     private let heightPreference: Int
-    private let separatesPinnedFooter: Bool
+    private let handlesPinnedContent: Bool
     private let scrollbarAllowance: Int
     private let previewWidth: Int
 
     // Queue-confined state.
     private var colorSpace: CGColorSpace?
     private var stitcher: ScrollStitcher?
-    private var latest: (frame: ScrollFrameAnalyzer.Frame, signature: ScrollFrameAnalyzer.RowSignature)?
+    /// The most recent grab: normalised for comparison, as an image over the
+    /// same bytes for stitching, and where the pointer was in it.
+    private var latest: (image: CGImage, signature: ScrollFrameAnalyzer.RowSignature, pointer: CGRect?)?
     private var latestIsStitched = false
     private var previousSignature: ScrollFrameAnalyzer.RowSignature?
     private var previewIsDue = false
     private var lastPreviewTime: TimeInterval = 0
     private var isDiscarded = false
 
-    init(heightPreference: Int, separatesPinnedFooter: Bool, scrollbarAllowance: Int, previewWidth: Int) {
+    /// - Parameters:
+    ///   - handlesPinnedContent: keep sticky headers, sidebars and pinned
+    ///     banners out of the strips ("Detect sticky headers").
+    ///   - scrollbarAllowance: columns at the right edge left out when telling
+    ///     whether two grabs show the page at rest.
+    init(heightPreference: Int, handlesPinnedContent: Bool, scrollbarAllowance: Int, previewWidth: Int) {
         self.heightPreference = heightPreference
-        self.separatesPinnedFooter = separatesPinnedFooter
+        self.handlesPinnedContent = handlesPinnedContent
         self.scrollbarAllowance = scrollbarAllowance
         self.previewWidth = previewWidth
     }
@@ -100,11 +107,15 @@ nonisolated final class ScrollCaptureEngine: @unchecked Sendable {
 
     /// Takes in a grab: compares it with the previous one and, when `stitch`
     /// is set and a session has begun, places it in the page.
-    func ingest(_ image: CGImage, stitch: Bool) async -> Report {
+    /// - Parameter pointer: the mouse pointer's area in the grab (pixels,
+    ///   top-left origin) when it is over the selection, so it isn't stitched
+    ///   into the page.
+    func ingest(_ image: CGImage, pointer: CGRect? = nil, stitch: Bool) async -> Report {
         await onQueue { [self] in
             guard !isDiscarded else { return Report() }
             let space = colorSpace ?? ScrollFrameAnalyzer.workingColorSpace(for: image)
-            guard let frame = ScrollFrameAnalyzer.frame(from: image, colorSpace: space) else {
+            guard let frame = ScrollFrameAnalyzer.frame(from: image, colorSpace: space),
+                  let normalised = frame.makeImage() else {
                 return report(outcome: nil, settled: false)
             }
             colorSpace = space
@@ -116,7 +127,7 @@ nonisolated final class ScrollCaptureEngine: @unchecked Sendable {
                 settled = ScrollFrameAnalyzer.compare(previous, signature).isAtRest
             }
             previousSignature = signature
-            latest = (frame, signature)
+            latest = (normalised, signature, pointer)
             latestIsStitched = false
             let outcome = stitch ? stitchLatestOnQueue() : nil
             return report(outcome: outcome, settled: settled)
@@ -128,11 +139,10 @@ nonisolated final class ScrollCaptureEngine: @unchecked Sendable {
         await onQueue { [self] in
             guard !isDiscarded, stitcher == nil, let latest else { return nil }
             let configuration = ScrollStitcher.Configuration(
-                maximumHeight: Self.heightLimit(preference: heightPreference, width: latest.frame.width),
-                separatesPinnedFooter: separatesPinnedFooter,
-                scrollbarAllowance: scrollbarAllowance,
+                maximumHeight: Self.heightLimit(preference: heightPreference, width: latest.image.width),
+                handlesPinnedContent: handlesPinnedContent,
                 previewWidth: previewWidth)
-            guard let created = ScrollStitcher(firstFrame: latest.frame, configuration: configuration) else { return nil }
+            guard let created = ScrollStitcher(firstFrame: latest.image, configuration: configuration) else { return nil }
             stitcher = created
             latestIsStitched = true
             previewIsDue = true
@@ -174,7 +184,7 @@ nonisolated final class ScrollCaptureEngine: @unchecked Sendable {
     private func stitchLatestOnQueue() -> ScrollStitcher.Outcome? {
         guard let stitcher, let latest, !latestIsStitched else { return nil }
         latestIsStitched = true
-        let outcome = stitcher.process(latest.frame, signature: latest.signature)
+        let outcome = stitcher.process(latest.image, pointer: latest.pointer)
         if case .scrolled = outcome { previewIsDue = true }
         return outcome
     }

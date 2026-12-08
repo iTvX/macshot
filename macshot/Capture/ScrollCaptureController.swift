@@ -132,7 +132,7 @@ final class ScrollCaptureController {
                                          filter: filter, configuration: configuration)
         let engine = ScrollCaptureEngine(
             heightPreference: maxScrollHeight,
-            separatesPinnedFooter: frozenDetectionEnabled,
+            handlesPinnedContent: frozenDetectionEnabled,
             scrollbarAllowance: Int((18 * backingScale).rounded(.up)),
             previewWidth: Int((200 * backingScale).rounded()))
         self.grabber = grabber
@@ -190,7 +190,7 @@ final class ScrollCaptureController {
                 guard let self, self.phase == .finishing, let engine = self.engine else { return }
                 if wasWatchingScroll, let image = await self.grabber?.grab() {
                     guard self.phase == .finishing else { return }
-                    _ = await engine.ingest(image, stitch: true)
+                    _ = await engine.ingest(image, pointer: pointerRect(in: image), stitch: true)
                 }
                 guard self.phase == .finishing else { return }
                 let finalImage = await engine.finish()
@@ -303,7 +303,7 @@ final class ScrollCaptureController {
         while phase == .starting {
             if let image = await grabber.grab() {
                 guard phase == .starting else { return nil }
-                let report = await engine.ingest(image, stitch: false)
+                let report = await engine.ingest(image, pointer: pointerRect(in: image), stitch: false)
                 grabs += 1
                 if (grabs >= 2 && report.isSettled) || now >= deadline {
                     return await engine.beginWithLatest()
@@ -340,6 +340,18 @@ final class ScrollCaptureController {
         }
         if changed { onProgressChanged?() }
         if report.outcome == .limitReached { stopSession() }
+    }
+
+    /// The mouse pointer's area in a grab (pixels, top-left origin) while it
+    /// is over the selection, generous enough for the large accessibility
+    /// pointer sizes. The stitcher keeps it out of the page.
+    private func pointerRect(in image: CGImage) -> CGRect? {
+        let mouse = NSEvent.mouseLocation
+        guard captureRect.insetBy(dx: -40, dy: -40).contains(mouse) else { return nil }
+        let scale = CGFloat(image.width) / max(1, captureRect.width)
+        let x = (mouse.x - captureRect.minX) * scale, y = (captureRect.maxY - mouse.y) * scale
+        // The hotspot is the arrow's tip: the pointer extends down and right.
+        return CGRect(x: x - 8 * scale, y: y - 8 * scale, width: 48 * scale, height: 56 * scale)
     }
 
     // MARK: - Capture loop
@@ -403,7 +415,7 @@ final class ScrollCaptureController {
             return
         }
         guard phase == .active else { return }
-        let report = await engine.ingest(image, stitch: true)
+        let report = await engine.ingest(image, pointer: pointerRect(in: image), stitch: true)
         guard phase == .active else { return }
         lastGrabWasSettled = report.isSettled
         apply(report)
@@ -488,7 +500,7 @@ final class ScrollCaptureController {
         while phase == .active && autoScrollActive {
             if let image = await grabber.grab() {
                 guard phase == .active, autoScrollActive else { return }
-                let report = await engine.ingest(image, stitch: false)
+                let report = await engine.ingest(image, pointer: pointerRect(in: image), stitch: false)
                 if !report.isSettled {
                     sawMotion = true
                 } else if sawMotion || now - started >= 0.35 {

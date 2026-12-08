@@ -45,8 +45,13 @@ macshot/
 ├── Capture/
 │   ├── ScreenCaptureManager.swift      # Multi-screen capture via ScreenCaptureKit (async/await)
 │   ├── RecordingEngine.swift           # Screen recording to durable MP4 originals
-│   ├── ScrollCaptureController.swift   # Scroll capture with SAD-based stitching
-│   ├── ScrollFrameAnalyzer.swift       # Pure pixel comparison: frozen header + scrollbar detection
+│   ├── ScrollCaptureController.swift   # Scroll capture session: input, focus hand-over, grab loop, Auto Scroll
+│   ├── ScrollCaptureEngine.swift       # Frame grabber + engine running the stitcher on its own queue
+│   ├── ScrollCaptureTarget.swift       # Window under the selection: raise, focus, post scroll events
+│   ├── AutoScrollPlanner.swift         # Auto Scroll step sizes learned from measured movement
+│   ├── ScrollFrameAnalyzer.swift       # Frame normalisation + row signatures for "page at rest"
+│   ├── ScrollFrameMatcher.swift        # Upstream matcher: shift, fixed sides, pinned bottom, dynamic regions
+│   ├── ScrollStitcher.swift            # Upstream stitching rules on an in-place canvas + live preview
 │   ├── GIFExporter.swift              # Edited timeline → timestamped GIF frames
 │   └── GIFEncoder.swift               # Bounded-memory streaming GIF writer
 │
@@ -245,7 +250,7 @@ TextEditingCanvas                — Coordinate transforms + annotation storage 
 ### Threading Model
 - **Capture:** Displays are captured one at a time, the one under the pointer first (on macOS 26 `replayd` serializes concurrent screenshot requests and charges far more per queued request). Each display's overlay is shown as soon as its capture lands; keyboard focus stays on the display with a selection, else the one under the pointer, and a partial failure falls back only for the displays not yet shown.
 - **Recording:** SCStream output on background thread, main actor for state updates
-- **Scroll capture:** Background throttle/settlement timers, serialized captureAndStitch
+- **Scroll capture:** Grabs and stitching run on `ScrollCaptureEngine`'s serial queue; the main actor only handles input, focus and the HUD
 - **OCR:** VNImageRequestHandler on background thread, results to main
 - **Upload:** URLSession background task
 - **GIF:** Frame encoding on background thread
@@ -275,7 +280,7 @@ Copy to clipboard, Save to file (PNG/JPEG/HEIC/WebP), Pin (floating always-on-to
 - **Editor Window:** Standalone resizable window for post-capture editing, full annotation tools, zoom 0.1x–8x via NSScrollView
 - **Video Editor:** Standalone video editor window for trimming, exporting, and uploading recorded videos
 - **Screen Recording:** MP4/GIF, annotation mode during recording, configurable FPS (up to 120fps), mouse click highlighting, system audio capture
-- **Scroll Capture:** Automatic scroll detection + stitching via SAD matching
+- **Scroll Capture:** Follows manual scrolling or Auto Scroll; upstream's frame matcher places each frame, keeps sticky headers, sidebars, pinned and translucent bottom bars out of the strips, pastes playing videos whole, and never glues frames across a gap
 - **Auto-Redact:** Right-click filled rect → regex patterns (emails, phones, SSN, credit cards, IPs, AWS keys, bearer tokens)
 - **Barcode/QR Detection:** Live Vision detection with decoded payload, open/copy actions
 - **Floating Thumbnail:** Stackable, draggable, auto-dismiss, quick actions
@@ -317,6 +322,7 @@ Copy to clipboard, Save to file (PNG/JPEG/HEIC/WebP), Pin (floating always-on-to
 - **Offline bitrate targets differ from capture.** Medium/Low MP4 exports use `VideoExportEncodingPlan`, with source metadata loaded during preparation. Do not apply live-recording bitrate minimums or estimate size by multiplying input bytes by a quality percentage. For comparable H.264 sources with near-uniform cadence, estimates use the same target settings and edited duration as export, including audio. Omit estimates for sparse or unknown cadence, different codecs, High and GIF; fallback encoder budgets are not size predictions. Keep file/track metadata reads out of editor drawing.
 - **Video cadence is not the shortest sample.** Idle heartbeats and final tails produce variable timing. `VideoFrameCadence` stores the intended interval in MP4's supported software metadata field and performs a bounded background timing inspection for unmarked files. Cache that interval during preparation and reuse it for preview, rendering and bitrate targets; preserve it through audio mixing and MP4 exports. Do not derive rendering FPS from a single minimum interval or the average across long idle gaps.
 - **GIF export streams.** Use `GIFExporter` with the processed timeline and an explicit output cadence. `GIFEncoder` consumes presentation timestamps and writes one ImageIO-encoded frame at a time, combining unchanged pixels into holds. Do not accumulate an animation in one ImageIO destination, decimate by guessed source FPS, or spool every frame into scratch PNGs.
+- **Scroll stitching follows upstream's matcher.** `ScrollFrameMatcher` and the rules in `ScrollStitcher` are ported from upstream macshot and were validated on real pages (scripts/benchmark-scroll-stitching.swift); keep them in step with upstream rather than tuning them on synthetic noise, and benchmark real frame sequences before changing either. The fork-specific parts are the in-place `ScrollCanvas` (no full-image redraw per strip), incremental preview, translucent bottom bars, the final small-scroll flush, and never re-anchoring across a gap (`.lost` until the page overlaps the last placed frame). Frames reach the stitcher normalised by `ScrollFrameAnalyzer`. The matcher needs a selection of a few hundred pixels and overlap: keep Auto Scroll steps at or below 40% of the scrolling height.
 - **Uploads stream, they don't buffer.** A recording is routinely larger than the memory the app can hold, so uploaders take an `UploadPayload` (`.file` for recordings, `.data` for encoded screenshots). `UploadPayload` chunks, hashes incrementally for SigV4, and `MultipartBodyWriter` writes request bodies straight to a temp file. Don't reintroduce `Data(contentsOf:)` on a recording.
 - **Upload bodies and callbacks belong to one job.** Prepare `PreparedUploadBody` off the main actor, hash the bytes while writing that owned body, and retain it through every retry. Never reread the public source for a retry or put progress on a shared uploader property. `UploadJob` participates in the existing quit drain; completion owns source leases until the request finishes. Drive retries reuse one pre-generated file ID and one multipart body. Account/cache changes stay on the main actor, and stale responses must not restore signed-out credentials or folders. Verify requests with local fixtures, not live cloud uploads.
 - **Keyboard shortcuts:** Character-based commands must go through `KeyboardShortcutMatcher`; do not compare raw letter key codes or read `charactersIgnoringModifiers` directly. The matcher follows the character produced by rearranged Latin layouts such as QWERTZ, AZERTY, and Dvorak, while falling back through the user's ASCII-capable layout for non-Latin input sources such as Russian or Arabic. Use `EditorCommandShortcutManager` for configurable Undo/Redo chords and `ToolShortcutManager` plus `KeyboardShortcutMatcher.toolCharacters(for:)` for single-key overlay tools. Raw `event.keyCode` checks are appropriate only for layout-independent non-character keys such as Escape, Return, Tab, Space, Delete, arrows, and function keys. Global Carbon hotkeys remain physical key-code bindings; translate them only for display with `KeyboardShortcutMatcher.currentLayoutCharacter(for:)`, and disable `NSMenuItem` automatic key-equivalent localization after applying an already-translated physical binding.
@@ -338,7 +344,7 @@ Copy to clipboard, Save to file (PNG/JPEG/HEIC/WebP), Pin (floating always-on-to
 - `scripts/run-tests.sh` runs everything; add `--offline` for the offline variant, and pass `ClassName` or `ClassName/testName` to narrow it. It reports failures and preserves the full log/result bundle on failure. Set `MACSHOT_KEEP_TEST_RESULTS=1` to preserve successful results too. Empty/all-skipped runs are errors.
 - The `macshotTests` target compiles the app sources directly (a synchronized group over `macshot/`, minus `main.swift`), so there is **no host app**: tests run headless, with no Screen Recording permission and no window server dependency. `internal` symbols are reachable without `@testable import`; `private` ones are not.
 - Shared helpers live in `macshotTests/TestSupport.swift`: `withDefaults` (isolated UserDefaults), `ImageProbe` (scale-independent fixture images + pixel probes — never build fixtures with `lockFocus`, it produces 2x buffers on Retina and 1x in CI), `TestKeyEvent` (synthesized `NSEvent`s), and `Reflect`/`FieldDescriber` (compare every stored property of a value at once).
-- Logic that is worth testing but buried in a permission-gated class should be extracted rather than left untested — see `ScrollFrameAnalyzer` and `RecordingEngine.cropRect(for:displayBounds:)`.
+- Logic that is worth testing but buried in a permission-gated class should be extracted rather than left untested — see `ScrollFrameMatcher`, `ScrollStitcher` and `RecordingEngine.cropRect(for:displayBounds:)`.
 - `.github/workflows/tests.yml` runs the suite plus a Release build of both variants on every push and PR. The Release build is what catches strict-concurrency errors that Debug builds let through.
 
 ## Build & Run

@@ -1,10 +1,9 @@
 import Cocoa
 import XCTest
 
-/// The pixel arithmetic behind scroll capture: normalising frames whatever
-/// their layout, summarising rows, telling scrolling apart from local changes,
-/// and finding the offset between two frames. Get the offset wrong by a row and
-/// every seam of the stitched image shows it.
+/// The pixel arithmetic behind scroll capture grabs: normalising frames
+/// whatever their layout, summarising rows, and telling scrolling apart from
+/// local changes. Where the content moved is `ScrollFrameMatcher`'s job.
 final class ScrollFrameAnalyzerTests: XCTestCase {
 
     private let layouts: [(CGImageAlphaInfo, CGBitmapInfo, [Int])] = [
@@ -83,20 +82,6 @@ final class ScrollFrameAnalyzerTests: XCTestCase {
         ScrollFrameAnalyzer.signature(of: frame, columns: 0..<frame.width)
     }
 
-    private func align(_ reference: ScrollFrameAnalyzer.Frame, _ current: ScrollFrameAnalyzer.Frame,
-                       preferred: Int? = nil) -> ScrollFrameAnalyzer.Alignment? {
-        // The same steps the stitcher takes.
-        let a = signature(reference), b = signature(current)
-        let comparison = ScrollFrameAnalyzer.compare(a, b)
-        guard let estimate = ScrollFrameAnalyzer.alignment(reference: a, current: b,
-                                                           unchanged: comparison.unchanged,
-                                                           movingBins: comparison.movingBins,
-                                                           preferredShift: preferred) else { return nil }
-        let columns = ScrollFrameAnalyzer.columns(of: b, movingBins: estimate.bins ?? comparison.movingBins)
-        return ScrollFrameAnalyzer.verify(estimate, reference: reference, current: current,
-                                          unchanged: comparison.unchanged, columns: columns)
-    }
-
     // MARK: - Normalisation
 
     func testEveryByteLayoutNormalisesToTheSameColours() throws {
@@ -156,8 +141,6 @@ final class ScrollFrameAnalyzerTests: XCTestCase {
             let sa = signature(a), sb = signature(b)
             XCTAssertEqual(sa.rows, size)
             _ = ScrollFrameAnalyzer.compare(sa, sb)
-            XCTAssertNil(ScrollFrameAnalyzer.alignment(reference: sa, current: sb,
-                                                       unchanged: ScrollFrameAnalyzer.unchangedRows(sa, sb)))
         }
     }
 
@@ -214,157 +197,5 @@ final class ScrollFrameAnalyzerTests: XCTestCase {
         }
         let comparison = ScrollFrameAnalyzer.compare(signature(try sparse(0)), signature(try sparse(23)))
         XCTAssertFalse(comparison.isAtRest)
-    }
-
-    func testPinnedBandsAreCountedFromBothEdges() {
-        let unchanged = [true, true, false, false, true, false, true, true, true]
-        let bands = ScrollFrameAnalyzer.pinnedBands(unchanged)
-        XCTAssertEqual(bands.top, 2)
-        XCTAssertEqual(bands.bottom, 3)
-        XCTAssertEqual(ScrollFrameAnalyzer.pinnedBands([true, true]).top, 2)
-        XCTAssertEqual(ScrollFrameAnalyzer.pinnedBands([true, true]).bottom, 0)
-    }
-
-    // MARK: - Alignment
-
-    func testAlignmentFindsTheExactOffsetEitherWay() throws {
-        let reference = try page(500)
-        for shift in [1, 2, 7, 40, 99, 150, 180, -1, -33, -120, -185] {
-            let current = try page(500 + shift)
-            let alignment = try XCTUnwrap(align(reference, current), "shift \(shift)")
-            XCTAssertEqual(alignment.shift, shift)
-            XCTAssertGreaterThan(alignment.agreement, 0.95)
-        }
-    }
-
-    func testPinnedHeaderAndFooterDoNotDragTheOffset() throws {
-        let reference = try page(0, header: 30, footer: 40)
-        for shift in [5, 64, 110] {
-            let current = try page(shift, header: 30, footer: 40)
-            XCTAssertEqual(align(reference, current)?.shift, shift)
-        }
-    }
-
-    func testFramesWithoutOverlapDoNotAlign() throws {
-        XCTAssertNil(align(try page(0), try page(5000)), "unrelated content must not be forced into an offset")
-        XCTAssertNil(align(try page(0), try page(200)), "a full screen apart leaves nothing to compare")
-    }
-
-    func testABlankPageCannotBeAligned() throws {
-        let blank = try frame { _, _ in (255, 255, 255) }
-        let a = signature(blank)
-        XCTAssertNil(ScrollFrameAnalyzer.alignment(reference: a, current: a,
-                                                   unchanged: [Bool](repeating: false, count: a.rows)))
-    }
-
-    func testRepeatingContentPrefersTheExpectedOffset() throws {
-        // Identical blocks every 50 rows: offsets 20 and 70 look the same.
-        func stripes(_ position: Int) throws -> ScrollFrameAnalyzer.Frame {
-            try frame { y, x in self.textured(row: (position + y) % 50, x: x) }
-        }
-        let reference = try stripes(0)
-        let current = try stripes(20)
-        XCTAssertEqual(align(reference, current, preferred: 20)?.shift, 20)
-        XCTAssertEqual(align(reference, current, preferred: 70)?.shift, 70)
-        XCTAssertEqual(align(reference, current)?.shift, 20, "without an expectation, the smaller move")
-    }
-
-    func testVerificationSettlesAnOffByOneEstimate() throws {
-        let reference = try page(0)
-        let current = try page(37)
-        let a = signature(reference), b = signature(current)
-        let unchanged = ScrollFrameAnalyzer.compare(a, b).unchanged
-        let rough = ScrollFrameAnalyzer.Alignment(shift: 38, agreement: 0.8, comparedRows: 100)
-        let verified = try XCTUnwrap(ScrollFrameAnalyzer.verify(rough, reference: reference, current: current,
-                                                                unchanged: unchanged, columns: 0..<reference.width))
-        XCTAssertEqual(verified.shift, 37)
-    }
-
-    func testVerificationRejectsAWrongOffset() throws {
-        let reference = try page(0)
-        let current = try page(37)
-        let a = signature(reference), b = signature(current)
-        let unchanged = ScrollFrameAnalyzer.compare(a, b).unchanged
-        let wrong = ScrollFrameAnalyzer.Alignment(shift: 90, agreement: 0.8, comparedRows: 100)
-        XCTAssertNil(ScrollFrameAnalyzer.verify(wrong, reference: reference, current: current,
-                                                unchanged: unchanged, columns: 0..<reference.width))
-    }
-
-    // MARK: - Real screens
-
-    /// Retina content: every line is two identical pixel rows, so an offset and
-    /// its neighbour agree on half the rows. Found on a real capture, where a
-    /// check that sampled every other row picked the wrong one.
-    private func doubledPage(_ position: Int) throws -> ScrollFrameAnalyzer.Frame {
-        try frame { y, x in self.textured(row: (position + y) / 2, x: x) }
-    }
-
-    func testRetinaLinesAlignToTheExactPixelRow() throws {
-        let reference = try doubledPage(400)
-        for shift in [56, 57, 1, 2, -3, -84, 131] {
-            XCTAssertEqual(align(reference, try doubledPage(400 + shift))?.shift, shift, "shift \(shift)")
-        }
-    }
-
-    func testVerificationKeepsAnExactEstimateOnRetinaLines() throws {
-        let reference = try doubledPage(0)
-        let current = try doubledPage(56)
-        let a = signature(reference), b = signature(current)
-        let unchanged = ScrollFrameAnalyzer.compare(a, b).unchanged
-        for estimate in [55, 56, 57] {
-            let rough = ScrollFrameAnalyzer.Alignment(shift: estimate, agreement: 0.8, comparedRows: 100)
-            XCTAssertEqual(ScrollFrameAnalyzer.verify(rough, reference: reference, current: current,
-                                                      unchanged: unchanged, columns: 0..<reference.width)?.shift,
-                           56, "estimate \(estimate)")
-        }
-    }
-
-    func testAStaticSidebarDoesNotDragTheOffset() throws {
-        // The left quarter is a sidebar that doesn't scroll.
-        func withSidebar(_ position: Int) throws -> ScrollFrameAnalyzer.Frame {
-            try frame { y, x in x < 100 ? self.textured(row: 9000 + y, x: x) : self.textured(row: position + y, x: x) }
-        }
-        let a = signature(try withSidebar(0)), b = signature(try withSidebar(37))
-        let comparison = ScrollFrameAnalyzer.compare(a, b)
-        XCTAssertFalse(comparison.movingBins[0], "the sidebar's bands stay put")
-        XCTAssertTrue(comparison.movingBins[a.bins - 1])
-        XCTAssertEqual(align(try withSidebar(0), try withSidebar(37))?.shift, 37)
-    }
-
-    func testATranslucentRegionThatDoesNotFollowThePageIsIgnored() throws {
-        // The right fifth changes from frame to frame without moving with the
-        // page — a translucent window over the selection, blurring what's below.
-        func overlaid(_ position: Int) throws -> ScrollFrameAnalyzer.Frame {
-            try frame { y, x in x >= 320 ? self.textured(row: 70_000 + position * 7 + y, x: x) : self.textured(row: position + y, x: x) }
-        }
-        for shift in [12, 90, 150] {
-            XCTAssertEqual(align(try overlaid(0), try overlaid(shift))?.shift, shift, "shift \(shift)")
-        }
-    }
-
-    func testDisagreementBunchedAtTheTopDoesNotHideTheOffset() throws {
-        // Found on a real capture: another window's big title sat over the top
-        // right of the selection, changing from frame to frame. A search that
-        // sampled the top rows first gave the real offset up before reaching
-        // the rest of the frame.
-        func covered(_ position: Int, phase: Int) throws -> ScrollFrameAnalyzer.Frame {
-            try frame { y, x in
-                if y < 90 && x >= 340 { return self.textured(row: 50_000 + phase * 97 + y, x: x) }
-                return self.textured(row: position + y, x: x)
-            }
-        }
-        XCTAssertEqual(align(try covered(0, phase: 0), try covered(28, phase: 1))?.shift, 28)
-        XCTAssertEqual(align(try covered(0, phase: 0), try covered(120, phase: 2))?.shift, 120)
-    }
-
-    func testSubtleNoiseDoesNotBreakAlignment() throws {
-        let reference = try page(0)
-        // Antialiasing-style noise: a channel off by one or two here and there.
-        let current = try frame { y, x in
-            var c = self.textured(row: 60 + y, x: x)
-            if (x + y) % 7 == 0 { c.1 = c.1 &+ 2 }
-            return c
-        }
-        XCTAssertEqual(align(reference, current)?.shift, 60)
     }
 }
