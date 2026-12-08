@@ -80,6 +80,13 @@ final class ScrollCaptureController {
     private var viewportPixels = 0
     private var autoScrollNote: String?
 
+    // Coverage
+    /// The window being captured: the one under the selection at the start.
+    private var target: ScrollCaptureTarget?
+    /// Another app's window is in front of the target under the selection.
+    private var isCovered = false
+    private var reportIsLost = false
+
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     // MARK: - Init
@@ -109,6 +116,7 @@ final class ScrollCaptureController {
 
         let target = ScrollCaptureTarget.window(
             at: CGPoint(x: captureRectCG.midX, y: captureRectCG.midY), excluding: Set(excludedWindowIDs))
+        self.target = target
         if let target {
             let bundleIdentifier = NSRunningApplication(processIdentifier: target.processID)?.bundleIdentifier
             guard !CaptureExclusionStore.contains(bundleIdentifier: bundleIdentifier) else {
@@ -190,7 +198,9 @@ final class ScrollCaptureController {
                 guard let self, self.phase == .finishing, let engine = self.engine else { return }
                 if wasWatchingScroll, let image = await self.grabber?.grab() {
                     guard self.phase == .finishing else { return }
-                    _ = await engine.ingest(image, pointer: pointerRect(in: image), stitch: true)
+                    let covered = await self.refreshCoverage()
+                    guard self.phase == .finishing else { return }
+                    _ = await engine.ingest(image, pointer: pointerRect(in: image), stitch: !covered)
                 }
                 guard self.phase == .finishing else { return }
                 let finalImage = await engine.finish()
@@ -227,15 +237,57 @@ final class ScrollCaptureController {
 
     /// Raises the target window and activates its app, unless it already has
     /// the focus.
-    private func focus(_ target: ScrollCaptureTarget) async {
+    /// - Parameter force: raise and activate even when the app already has the
+    ///   window focused: another app's window can be in front of it anyway.
+    private func focus(_ target: ScrollCaptureTarget, force: Bool = false) async {
         guard target.processID != getpid(),
               let application = NSRunningApplication(processIdentifier: target.processID) else { return }
-        let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processID
-        let alreadyFocused = await offMain { isFrontmost && target.isFocusedWindow() }
-        guard !alreadyFocused, phase == .starting else { return }
+        if !force {
+            let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processID
+            let alreadyFocused = await offMain { isFrontmost && target.isFocusedWindow() }
+            guard !alreadyFocused else { return }
+        }
+        guard phase == .starting else { return }
         await offMain { target.raiseWindow() }
         guard phase == .starting else { return }
         AppDelegate.activateApp(application)
+    }
+
+    private func targetIsCovered(_ target: ScrollCaptureTarget) async -> Bool {
+        let center = CGPoint(x: captureRectCG.midX, y: captureRectCG.midY)
+        let excluded = Set(excludedWindowIDs)
+        let top = await offMain { ScrollCaptureTarget.window(at: center, excluding: excluded) }
+        return ScrollCaptureTarget.isCovering(top, target: target)
+    }
+
+    /// Whether another app's window is in front of the target, updating the
+    /// HUD when that changes. While it is, nothing is stitched and Auto Scroll
+    /// waits: the frames would show the other window, and the scroll events
+    /// would scroll it.
+    private func refreshCoverage() async -> Bool {
+        guard let target else { return false }
+        let covered = await targetIsCovered(target)
+        guard phase == .active || phase == .finishing, covered != isCovered else { return covered }
+        isCovered = covered
+        // The pointer may have moved while something else was in front; scroll
+        // events go to the window under it.
+        if !covered, autoScrollActive { needsPointerPlacement = true }
+        if currentStatus != statusMessage {
+            statusMessage = currentStatus
+            onProgressChanged?()
+        }
+        return covered
+    }
+
+    private var currentStatus: String? {
+        Self.status(covered: isCovered, lost: reportIsLost, note: autoScrollNote)
+    }
+
+    /// The HUD's status line, most pressing first.
+    static func status(covered: Bool, lost: Bool, note: String?) -> String? {
+        if covered { return L("Another window is in front of the capture — bring it back to continue") }
+        if lost { return L("Scrolled too fast — scroll back a little") }
+        return note
     }
 
     /// Runs blocking Accessibility calls away from the main thread.
@@ -300,12 +352,25 @@ final class ScrollCaptureController {
                                    engine: ScrollCaptureEngine) async -> ScrollCaptureEngine.Report? {
         let deadline = now + 0.8
         var grabs = 0
+        var reassertions = 0
         while phase == .starting {
             if let image = await grabber.grab() {
                 guard phase == .starting else { return nil }
                 let report = await engine.ingest(image, pointer: pointerRect(in: image), stitch: false)
                 grabs += 1
                 if (grabs >= 2 && report.isSettled) || now >= deadline {
+                    // Another app can bring a window forward just as the focus
+                    // was handed over (an app reacting to the change of active
+                    // app, a click elsewhere). Hand it over again rather than
+                    // start the page from the window in front.
+                    if now < deadline, reassertions < 3, let target, await targetIsCovered(target) {
+                        reassertions += 1
+                        await focus(target, force: true)
+                        grabs = 0
+                        // Let the window come forward before looking again.
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                        continue
+                    }
                     return await engine.beginWithLatest()
                 }
             } else if now >= deadline {
@@ -333,7 +398,8 @@ final class ScrollCaptureController {
             changed = true
         }
         if case .scrolled = report.outcome { autoScrollNote = nil }
-        let message = report.isLost ? L("Scrolled too fast — scroll back a little") : autoScrollNote
+        reportIsLost = report.isLost
+        let message = currentStatus
         if message != statusMessage {
             statusMessage = message
             changed = true
@@ -373,7 +439,14 @@ final class ScrollCaptureController {
                 // come to rest — or after a second regardless, for content that
                 // never rests (video). The next scroll event starts it again.
                 let quietFor = now - lastScrollActivity
-                if quietFor > quietInterval && (lastGrabWasSettled || quietFor > settleTimeout) { return }
+                if quietFor > quietInterval && (lastGrabWasSettled || quietFor > settleTimeout) {
+                    // Keep an eye on a covered target so the HUD clears once
+                    // the captured window is back.
+                    guard isCovered else { return }
+                    _ = await refreshCoverage()
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    continue
+                }
                 await manualStep()
             }
         }
@@ -415,7 +488,9 @@ final class ScrollCaptureController {
             return
         }
         guard phase == .active else { return }
-        let report = await engine.ingest(image, pointer: pointerRect(in: image), stitch: true)
+        let covered = await refreshCoverage()
+        guard phase == .active else { return }
+        let report = await engine.ingest(image, pointer: pointerRect(in: image), stitch: !covered)
         guard phase == .active else { return }
         lastGrabWasSettled = report.isSettled
         apply(report)
@@ -440,7 +515,7 @@ final class ScrollCaptureController {
         autoScrollNote = nil
         planner = AutoScrollPlanner(viewportPixels: viewportPixels, scale: backingScale, speed: autoScrollSpeed)
         needsPointerPlacement = true
-        statusMessage = nil
+        statusMessage = currentStatus
         onProgressChanged?()
         ensureLoop()
     }
@@ -449,7 +524,7 @@ final class ScrollCaptureController {
         autoScrollActive = false
         planner = nil
         autoScrollNote = note
-        statusMessage = note
+        statusMessage = currentStatus
         startManualScrollMonitors()
         onProgressChanged?()
     }
@@ -463,6 +538,13 @@ final class ScrollCaptureController {
 
     private func autoScrollStep() async {
         guard let grabber, let engine, var stepPlanner = planner else { return }
+        if await refreshCoverage() {
+            // Scroll events go to the window under the pointer: wait for the
+            // captured window to come back rather than scroll the one in front.
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            return
+        }
+        guard phase == .active, autoScrollActive else { return }
         if needsPointerPlacement {
             needsPointerPlacement = false
             ScrollCaptureInput.movePointer(to: autoScrollPointerLocation)
@@ -474,6 +556,9 @@ final class ScrollCaptureController {
         ScrollCaptureInput.postScroll(step)
         await waitForSettledContent(grabber: grabber, engine: engine)
         guard phase == .active, autoScrollActive else { return }
+        // Something may have come in front while the page moved.
+        let coveredNow = await refreshCoverage()
+        guard !coveredNow, phase == .active, autoScrollActive else { return }
         let report = await engine.stitchLatest()
         guard phase == .active, autoScrollActive else { return }
         apply(report)

@@ -463,6 +463,7 @@
 "Stop" = "Stop";
 "Scrolling..." = "Scrolling...";
 "Scrolled too fast — scroll back a little" = "Scrolled too fast — scroll back a little";
+"Another window is in front of the capture — bring it back to continue" = "Another window is in front of the capture — bring it back to continue";
 "Auto Scroll can't scroll this window — scroll manually" = "Auto Scroll can't scroll this window — scroll manually";
 
 /* Effects Picker (Adjust popover) */

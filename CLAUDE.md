@@ -338,6 +338,7 @@ Copy to clipboard, Save to file (PNG/JPEG/HEIC/WebP), Pin (floating always-on-to
   - All floating panels (thumbnails, pins, upload toasts, HUD, overlays) must set `hidesOnDeactivate = false` so they survive app deactivation. Pin windows must use `orderFrontRegardless()` instead of `makeKeyAndOrderFront` to avoid activating macshot.
   - `NSApp.activate(options: .activateIgnoringOtherApps)` is the only reliable way to switch focus to another app — plain `activate()` and `NSApp.deactivate()` do not reliably transfer focus on macOS 26.
   - `NSApp.hide(nil)` transfers focus but hides ALL windows and can suspend the Carbon event loop that global hotkeys depend on — don't reintroduce it.
+  - **Scroll capture hands focus to the window under the selection** (`ScrollCaptureController.focus`) and then only stitches frames and posts Auto Scroll events while that app's window is still frontmost at the selection's centre (`ScrollCaptureTarget.isCovering`). If another app's window comes in front, frames are not stitched, Auto Scroll waits and the HUD says so; the first frame is not taken from a covering window (focus is handed over again). Never stitch or scroll whatever happens to be on top.
 
 ## Tests
 

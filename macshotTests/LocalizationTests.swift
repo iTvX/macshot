@@ -47,6 +47,7 @@ final class LocalizationTests: XCTestCase {
         "Shortcut unavailable",
         "Some applications could not be added",
         "Scrolled too fast — scroll back a little",
+        "Another window is in front of the capture — bring it back to continue",
         "Auto Scroll can't scroll this window — scroll manually",
         "This shortcut is already assigned to %@.",
         "This shortcut is unavailable. It may be used by macOS or another application.",

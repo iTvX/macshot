@@ -14,6 +14,13 @@ nonisolated struct ScrollCaptureTarget: Sendable {
     static func window(at point: CGPoint, excluding excluded: Set<CGWindowID>) -> ScrollCaptureTarget? {
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return window(at: point, excluding: excluded, in: list)
+    }
+
+    /// `window(at:excluding:)` over a window list in front-to-back order, as
+    /// `CGWindowListCopyWindowInfo` returns it.
+    static func window(at point: CGPoint, excluding excluded: Set<CGWindowID>,
+                       in list: [[String: Any]]) -> ScrollCaptureTarget? {
         for info in list {
             guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
                   let number = info[kCGWindowNumber as String] as? Int,
@@ -26,6 +33,17 @@ nonisolated struct ScrollCaptureTarget: Sendable {
             return ScrollCaptureTarget(windowID: CGWindowID(number), processID: pid, bounds: bounds)
         }
         return nil
+    }
+
+    /// Whether `top`, the frontmost window under the selection now, belongs to
+    /// another app than the capture target: something came in front of the
+    /// window being captured (the user switched apps, another app raised a
+    /// window). Its frames must not be stitched into the page, and Auto Scroll
+    /// must not scroll it. Another window of the target's own app (a sheet, a
+    /// second document window) doesn't count, and neither does an empty spot.
+    static func isCovering(_ top: ScrollCaptureTarget?, target: ScrollCaptureTarget) -> Bool {
+        guard let top else { return false }
+        return top.processID != target.processID
     }
 
     /// Whether this is its app's focused window. Blocks on the target app via
