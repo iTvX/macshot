@@ -444,6 +444,7 @@
 "Stop" = "停止";
 "Scrolling..." = "滚动中...";
 "Scrolled too fast — scroll back a little" = "滚动过快——请往回滚动一点";
+"Another window is in front of the capture — bring it back to continue" = "有其他窗口挡住了截图区域——把要截的窗口切回来即可继续";
 "Auto Scroll can't scroll this window — scroll manually" = "自动滚动无法滚动此窗口——请手动滚动";
 
 /* Effects Picker (Adjust popover) */
