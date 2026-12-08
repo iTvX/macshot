@@ -22,25 +22,25 @@ final class AutoScrollPlannerTests: XCTestCase {
         _ = p.nextStep()                                            // 150 pt
         XCTAssertEqual(p.record(.scrolled(shift: 300, appendedRows: 300)), .keepGoing)
         let second = p.nextStep()
-        XCTAssertEqual(second.amount, 225, "45 % of the viewport, at the measured 2 px per point")
-        XCTAssertEqual(p.record(.scrolled(shift: 450, appendedRows: 450)), .keepGoing)
-        XCTAssertEqual(p.nextStep().amount, 300, "60 %: the medium-fast default")
-        XCTAssertEqual(p.record(.scrolled(shift: 600, appendedRows: 600)), .keepGoing)
-        XCTAssertEqual(p.nextStep().amount, 300, "and no further")
+        XCTAssertEqual(second.amount, 165, "33 % of the viewport, the default, at the measured 2 px per point")
+        XCTAssertEqual(p.record(.scrolled(shift: 330, appendedRows: 330)), .keepGoing)
+        XCTAssertEqual(p.nextStep().amount, 165, "and no further")
     }
 
     func testAnAppThatScrollsFurtherPerEventGetsSmallerSteps() {
         var p = planner()
         _ = p.nextStep()                                            // 150 pt
         _ = p.record(.scrolled(shift: 600, appendedRows: 600))      // 4 px per point
-        XCTAssertEqual(Double(p.nextStep().amount), 112.5, accuracy: 0.5, "450 px wanted at 4 px per point")
+        XCTAssertEqual(Double(p.nextStep().amount), 82.5, accuracy: 0.5, "330 px wanted at 4 px per point")
     }
 
     func testEverySpeedStaysWithinTheViewport() {
         for speed in 1...4 {
-            XCTAssertLessThan(AutoScrollPlanner.stepFraction(speed: speed), 0.8, "speed \(speed)")
-            XCTAssertGreaterThan(AutoScrollPlanner.stepFraction(speed: speed), 0.2, "speed \(speed)")
+            // Most of the frame must overlap the last one for busy pages to align.
+            XCTAssertLessThanOrEqual(AutoScrollPlanner.stepFraction(speed: speed), 0.4, "speed \(speed)")
+            XCTAssertGreaterThanOrEqual(AutoScrollPlanner.stepFraction(speed: speed), 0.2, "speed \(speed)")
         }
+        XCTAssertLessThan(AutoScrollPlanner.stepFraction(speed: 1), AutoScrollPlanner.stepFraction(speed: 4))
         XCTAssertEqual(AutoScrollPlanner.stepFraction(speed: 99), AutoScrollPlanner.stepFraction(speed: 3))
     }
 
@@ -65,8 +65,8 @@ final class AutoScrollPlannerTests: XCTestCase {
         let probe = p.nextStep()
         XCTAssertEqual(probe, AutoScrollPlanner.Step(unit: .line, amount: 1), "probe the line height first")
         XCTAssertEqual(p.record(.scrolled(shift: 80, appendedRows: 80)), .keepGoing)
-        XCTAssertEqual(p.nextStep(), AutoScrollPlanner.Step(unit: .line, amount: 6),
-                       "45 % of 1000 px at 80 px per line")
+        XCTAssertEqual(p.nextStep(), AutoScrollPlanner.Step(unit: .line, amount: 4),
+                       "33 % of 1000 px at 80 px per line")
 
         var stubborn = planner()
         for _ in 0..<2 { _ = stubborn.nextStep(); _ = stubborn.record(.unchanged) }

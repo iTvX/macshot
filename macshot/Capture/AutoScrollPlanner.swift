@@ -23,12 +23,15 @@ nonisolated struct AutoScrollPlanner: Equatable {
     }
 
     /// Share of the visible height that one step moves, per speed setting (1…4).
+    /// Kept well inside the frame: on busy pages (sticky sidebars, headers that
+    /// appear on scroll) the matcher places moves of a third of the frame
+    /// reliably, while jumps of two thirds lose content.
     static func stepFraction(speed: Int) -> Double {
         switch speed {
-        case 1: return 0.3
-        case 2: return 0.45
-        case 4: return 0.75
-        default: return 0.6
+        case 1: return 0.2
+        case 2: return 0.27
+        case 4: return 0.4
+        default: return 0.33
         }
     }
 
