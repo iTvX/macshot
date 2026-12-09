@@ -74,6 +74,12 @@ nonisolated final class ScrollStitcher {
 
     private var reference: CGImage
     private var referenceSamples: ScrollFrameMatcher.Samples?
+    /// The latest frame appended: its row (height - bottomRows) is the image's
+    /// bottom, so the held-back bottom is drawn from it at the end. Not the
+    /// reference, which moves on without an append: to a frame that didn't
+    /// fit under the height limit (its bottom skipped that step: Wikipedia
+    /// lost 146 rows just above the end), or one scrolled back up.
+    private var placedFrame: CGImage
 
     // Fixed by the first downward match, so every strip lines up.
     private var geometryDecided = false
@@ -137,6 +143,7 @@ nonisolated final class ScrollStitcher {
         self.firstFrame = firstFrame
         firstFrameRows = firstFrame.height
         reference = firstFrame
+        placedFrame = firstFrame
         referenceSamples = samples
         canvas = ScrollCanvas(width: firstFrame.width, colorSpace: colorSpace)
         preview = configuration.previewWidth > 0
@@ -335,6 +342,7 @@ nonisolated final class ScrollStitcher {
             return .limitReached
         }
         appendedStrips += 1
+        placedFrame = frame
         for paste in pastes where CGFloat(frameTop) + paste.minY < CGFloat(firstFrameRows) {
             pastedFirstFrameColumns.append(Self.clampedRange(max(0, Int(paste.minX)), min(frame.width, Int(paste.maxX.rounded(.up)))))
         }
@@ -809,7 +817,7 @@ nonisolated final class ScrollStitcher {
     /// The held-back bottom banner, taken from the latest placed frame.
     private var banner: CGImage? {
         guard geometryDecided, bottomRows > 0 else { return nil }
-        return reference.cropping(to: CGRect(x: 0, y: frameHeight - bottomRows, width: width, height: bottomRows))
+        return placedFrame.cropping(to: CGRect(x: 0, y: frameHeight - bottomRows, width: width, height: bottomRows))
     }
 
     /// A reduced copy of the image so far, for the live preview.

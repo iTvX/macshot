@@ -359,6 +359,20 @@ final class ScrollStitcherTests: XCTestCase {
         try assertStitched(stitcher.makeImage(), page, furthest: 100)
     }
 
+    /// The held-back bottom is drawn at the end from the last frame placed.
+    /// The frame that didn't fit under the limit is a step further down:
+    /// its bottom glued to the image skipped that step (Wikipedia, 146 rows
+    /// lost just above the end).
+    func testTheBottomAtTheLimitComesFromTheLastFramePlaced() throws {
+        var page = Page()
+        page.footer = 36
+        page.translucentFooter = true
+        let stitcher = try makeStitcher(page, maximumHeight: page.height + 150)
+        XCTAssertEqual(feed(stitcher, page, position: 100), .scrolled(shift: 100, appendedRows: 100))
+        XCTAssertEqual(feed(stitcher, page, position: 200), .limitReached)
+        try assertStitched(stitcher.makeImage(), page, furthest: 100)
+    }
+
     func testTheFirstFrameIsKeptWholeEvenAboveTheLimit() throws {
         let page = Page()
         let stitcher = try makeStitcher(page, maximumHeight: 50)
