@@ -588,12 +588,14 @@ nonisolated final class ScrollStitcher {
     /// at its own rate. Nil when nothing but content and blank columns remains.
     ///
     /// Columns are judged only on the rows where the content beside the side
-    /// lines up with the scroll as a whole. The matcher's following rows can
-    /// take in rows that came out from under a bar pinned to the bottom,
-    /// which line up in no column; counted, they made the content look like
-    /// a side, and the fill wiped up to 400 pixels of every line (a selection
-    /// reaching past the screen's bottom edge, whose missing rows stay put
-    /// like a bar).
+    /// lines up with the scroll as a whole, compared more strictly than the
+    /// columns themselves. The matcher's following rows can take in rows
+    /// that came out from under a bar pinned to the bottom, which line up in
+    /// no column; counted, they made the content look like a side, and the
+    /// fill wiped up to 400 pixels of every line (a selection reaching past
+    /// the screen's bottom edge, whose missing rows stay put like a bar;
+    /// Wikipedia's donation banner, whose pink differs from the white
+    /// between lines by less than 24).
     static func withoutScrolledContent(_ columns: Range<Int>, beside band: Range<Int>, frame: ScrollPixels,
                                        previous: ScrollPixels, shift: Int, rows: Range<Int>) -> Range<Int>? {
         let span = max(0, rows.lowerBound)..<min(rows.upperBound, frame.height - shift, previous.height - shift)
@@ -610,7 +612,9 @@ nonisolated final class ScrollStitcher {
             var missed = 0, compared = 0
             for x in probes {
                 guard let value = frame.luma(x: x, y: y), let scrolled = previous.luma(x: x, y: y + shift) else { continue }
-                if abs(value - scrolled) > 24 { missed += 1 }
+                // Content that follows lines up exactly; a light banner
+                // differs from the white between lines by less than 24.
+                if abs(value - scrolled) > 12 { missed += 1 }
                 compared += 1
             }
             return compared > 0 && missed * 20 <= compared

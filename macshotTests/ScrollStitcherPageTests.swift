@@ -236,6 +236,52 @@ final class ScrollStitcherPageTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(kept.upperBound, 30, "the contents' own columns stay in the fill")
     }
 
+    /// The same pair under a light banner, as Wikipedia's pink donation
+    /// banner, over an article whose lines often end early. Rows that come
+    /// out from under the banner differ from the white beside a short line
+    /// by less than the columns' tolerance; kept, only the line's first
+    /// words stood out on them and looked like a side, and the fill wiped
+    /// the first 240 pixels of a few lines.
+    func testSideFillLeavesTheArticleOnRowsFromUnderALightBanner() throws {
+        let contents = 0..<40, article = 34..<360, bar = 70, shift = 40
+        func frame(_ scroll: Int) -> CGImage {
+            image(height: height) { context in
+                // Lines of words; every other one ends a third of the way across,
+                // inside the side's reach.
+                for row in max(0, scroll / 22 - 1)...((scroll + self.height) / 22 + 1) {
+                    var seed = UInt64(row) &* 6364136223846793005 &+ 1442695040888963407
+                    func next() -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) }
+                    let end = row % 2 == 0 ? article.upperBound - 24 : article.lowerBound + 110
+                    var x = article.lowerBound + 10 + next() % 6
+                    while x < end {
+                        let w = 8 + next() % 30
+                        context.setFillColor(CGColor(gray: CGFloat(next() % 70) / 255, alpha: 1))
+                        context.fill(CGRect(x: x, y: row * 22 - scroll + 5, width: min(w, end - x), height: 10))
+                        x += w + 5 + next() % 9
+                    }
+                }
+                context.saveGState()
+                context.clip(to: CGRect(x: contents.lowerBound, y: 0, width: contents.count, height: self.height))
+                self.drawPage(context, scroll: scroll / 2, height: self.height, columns: contents)
+                context.restoreGState()
+                context.setFillColor(CGColor(red: 254 / 255, green: 231 / 255, blue: 230 / 255, alpha: 1))
+                context.fill(CGRect(x: 0, y: self.height - bar, width: self.width, height: bar))
+            }
+        }
+        let previous = try XCTUnwrap(ScrollPixels(frame(100))), current = try XCTUnwrap(ScrollPixels(frame(100 + shift)))
+        // A side reaching past the short lines' ends, as Wikipedia's
+        // contents did (to x=809), judged on rows that reach under the banner.
+        let kept = try XCTUnwrap(ScrollStitcher.withoutScrolledContent(0..<160, beside: 0..<width, frame: current,
+                                                                       previous: previous, shift: shift,
+                                                                       rows: 0..<(height - shift)))
+        let rowsAboveBanner = 0..<(height - bar - shift)
+        let firstInk = try XCTUnwrap((article.lowerBound..<width).first { x in
+            rowsAboveBanner.contains { y in (current.luma(x: x, y: y) ?? 255) < 128 }
+        })
+        XCTAssertLessThanOrEqual(kept.upperBound, firstInk)
+        XCTAssertGreaterThanOrEqual(kept.upperBound, 30, "the contents' own columns stay in the fill")
+    }
+
     /// Vercel: a cookie box floating at the bottom appears once, at the end.
     func testFloatingBottomBoxAppearsOnceAtTheEnd() {
         func box(_ context: CGContext) {
