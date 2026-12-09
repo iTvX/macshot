@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.9 — scroll capture keeps text beside sidebars above a pinned bottom bar (fork, 2026-12-08)
+
+- With a bar pinned to the bottom of the selection, lines beside a sidebar that scrolls on its own (Wikipedia's contents column) could still lose their start: in some strips the background fill reached up to 400 pixels into the text. Rows that come out from under the bar line up with nothing, and the check added in 4.3.8 counted them, so it took the text for part of the sidebar. It now judges the columns only on rows where the text beside the sidebar follows the scroll.
+- Found in the 4.3.8 end-to-end test, whose selection reached past the bottom of the screen; those missing rows stay put like a bar. The wide fill was already there in 4.3.7.
+
 ## 4.3.8 — scroll capture keeps the start of every line (fork, 2026-12-08)
 
 - When the selection cuts into a sidebar that scrolls on its own beside the page (Wikipedia's contents column follows the section being read), the lines next to it no longer lose their first letters. The sidebar's area is still filled with background in each new strip, but the fill now stops where the text that scrolls begins. Previously it reached a few columns into the text ("ontroversially" for "Controversially").
