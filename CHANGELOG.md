@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.10 — scroll capture ends cleanly at the height limit (fork, 2026-12-08)
+
+- A capture that reached the height limit (30,000 pixels by default) skipped the last step just above its end, when the capture held back rows at the bottom: the end came from the frame that no longer fit. It now comes from the last frame placed, and the image matches the page down to its last row.
+- Starting a capture at the top of Wikipedia (and other pages whose sidebar sticks on the first scroll), the sidebar's blank rows were taken for a bar pinned to the bottom, up to two thirds of the frame. Auto Scroll then crept in small steps, and the end of the image showed the sidebar. Rows now need text or controls, not just a border line or a scrollbar, to count as a pinned bar. On Stack Overflow the held-back bottom also moved closer to the consent box it is for.
+
 ## 4.3.9 — scroll capture keeps text beside sidebars above a pinned bottom bar (fork, 2026-12-08)
 
 - With a bar pinned to the bottom of the selection, lines beside a sidebar that scrolls on its own (Wikipedia's contents column) could still lose their start: in some strips the background fill reached up to 400 pixels into the text. Rows that come out from under the bar line up with nothing, and the check added in 4.3.8 counted them, so it took the text for part of the sidebar. It now judges the columns only on rows where the text beside the sidebar follows the scroll.
