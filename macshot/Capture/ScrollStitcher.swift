@@ -500,12 +500,22 @@ nonisolated final class ScrollStitcher {
     /// The held-back bottom to grow to, when two consecutive pairs see more
     /// pinned rows than assumed; 0 otherwise. Never shrinks: a banner that
     /// disappears just costs a little of each strip.
+    ///
+    /// It grows to what this pair sees, with a margin: the rows that changed
+    /// are measured in blocks, and a banner's soft shadow fades out above
+    /// them. A banner still sliding up shows more of itself in this frame
+    /// than the previous pair saw, and the repair copies this frame's rows
+    /// above the new bottom back into the image: grown only as far as the
+    /// previous pair saw, the banner's top went in with them, too far up for
+    /// a later repair to reach (Wikipedia's donation banner, a pink band
+    /// across a line of text; with a smaller margin, a band of its shadow).
     private func pinnedGrowth(_ match: ScrollFrameMatcher.Match) -> Int {
         guard handlesPinnedContent else { return 0 }
-        let seen = max(Self.heldRows(match.staticBottomRows, height: frameHeight), translucentBottomRows(match))
+        let held = Self.heldRows(match.staticBottomRows, height: frameHeight), translucent = translucentBottomRows(match)
+        let seen = max(held, translucent)
         defer { pendingBottomRows = seen > bottomRows ? seen : 0 }
         guard seen > bottomRows, pendingBottomRows > bottomRows else { return 0 }
-        return min(seen, pendingBottomRows)
+        return min(frameHeight * 3 / 4, max(held, translucent > 0 ? translucent + max(4, frameHeight / 24) : 0))
     }
 
     /// Rows to hold back for a pinned bottom of `staticRows`: a little more,
