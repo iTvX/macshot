@@ -578,11 +578,36 @@ nonisolated final class ScrollStitcher {
     /// the fill, and the walk in from that end stops at the side itself:
     /// detail that doesn't follow the scroll, whether it stayed put or moved
     /// at its own rate. Nil when nothing but content and blank columns remains.
+    ///
+    /// Columns are judged only on the rows where the content beside the side
+    /// lines up with the scroll as a whole. The matcher's following rows can
+    /// take in rows that came out from under a bar pinned to the bottom,
+    /// which line up in no column; counted, they made the content look like
+    /// a side, and the fill wiped up to 400 pixels of every line (a selection
+    /// reaching past the screen's bottom edge, whose missing rows stay put
+    /// like a bar).
     static func withoutScrolledContent(_ columns: Range<Int>, beside band: Range<Int>, frame: ScrollPixels,
                                        previous: ScrollPixels, shift: Int, rows: Range<Int>) -> Range<Int>? {
-        let rows = max(0, rows.lowerBound)..<min(rows.upperBound, frame.height - shift, previous.height - shift)
-        guard shift > 0, rows.count >= 8, frame.width == previous.width, !columns.isEmpty, !band.isEmpty
+        let span = max(0, rows.lowerBound)..<min(rows.upperBound, frame.height - shift, previous.height - shift)
+        guard shift > 0, span.count >= 8, frame.width == previous.width, !columns.isEmpty, !band.isEmpty
         else { return columns }
+        var low = max(0, columns.lowerBound), high = min(frame.width, columns.upperBound)
+        let middle = (band.lowerBound + band.upperBound) / 2
+        // The content beside the side: the band's columns on that side of it.
+        let beside = high <= middle ? high..<max(high, band.upperBound)
+            : low >= middle ? band.lowerBound..<min(low, band.upperBound) : 0..<0
+        let probes = Array(stride(from: beside.lowerBound, to: beside.upperBound, by: max(1, beside.count / 96)))
+        guard !probes.isEmpty else { return columns }
+        let rows = span.filter { y in
+            var missed = 0, compared = 0
+            for x in probes {
+                guard let value = frame.luma(x: x, y: y), let scrolled = previous.luma(x: x, y: y + shift) else { continue }
+                if abs(value - scrolled) > 24 { missed += 1 }
+                compared += 1
+            }
+            return compared > 0 && missed * 20 <= compared
+        }
+        guard rows.count >= 8 else { return columns }
         enum Kind { case blank, content, side }
         func kind(_ x: Int) -> Kind {
             // Rows that differ clearly, moved with the scroll and in place.
@@ -604,8 +629,6 @@ nonisolated final class ScrollStitcher {
         // Only the end facing the content can reach into it. The far end
         // can't, and it may hold content that repeats at the very offset the
         // side moved by (evenly spaced rows), which would line up by chance.
-        var low = max(0, columns.lowerBound), high = min(frame.width, columns.upperBound)
-        let middle = (band.lowerBound + band.upperBound) / 2
         if high <= middle {
             var x = high - 1
             while x >= low {
