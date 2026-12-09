@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.8 — scroll capture keeps the start of every line (fork, 2026-12-08)
+
+- When the selection cuts into a sidebar that scrolls on its own beside the page (Wikipedia's contents column follows the section being read), the lines next to it no longer lose their first letters. The sidebar's area is still filled with background in each new strip, but the fill now stops where the text that scrolls begins. Previously it reached a few columns into the text ("ontroversially" for "Controversially").
+- The same check keeps GitHub line numbers whole and line ends beside Wikipedia's sidebar at 1x, which the fill could also cover.
+
 ## 4.3.7 — scroll capture stays on the captured window (fork, 2026-12-07)
 
 - If another app's window comes in front of the window being scroll-captured, its frames are no longer stitched into the image and Auto Scroll no longer scrolls it. The capture waits, the HUD says another window is in the way, and it carries on once the captured window is back. Previously the covering window (a chat, a document) was scrolled and stitched into the page.

@@ -163,6 +163,28 @@ final class ScrollStitcherPageTests: XCTestCase {
         XCTAssertEqual(Set(stride(from: 0, to: below.count, by: 3).map { below[$0] }).count, 1)
     }
 
+    /// Wikipedia with the selection cutting into its contents, which scrolls
+    /// itself at its own rate beside the article. The matcher measures such
+    /// a side on coarse groups of the columns with detail; those skip the
+    /// blank gutter, so the side's group took in the article's first columns
+    /// and every line of those strips lost its first letters. The article
+    /// must come through whole.
+    func testContentsScrollingAtItsOwnRateLeavesTheArticleWhole() {
+        let contents = 0..<40, article = 34..<360
+        let path = [0, 30, 64, 101, 140, 182, 226, 262, 300, 341, 380, 420]
+        let stitched = stitch(path) { context, scroll in
+            self.drawPage(context, scroll: scroll, height: self.height, columns: article)
+            context.saveGState()
+            context.clip(to: CGRect(x: contents.lowerBound, y: 0, width: contents.count, height: self.height))
+            self.drawPage(context, scroll: scroll / 2, height: self.height, columns: contents)
+            context.restoreGState()
+        }
+        let total = height + path.last!
+        XCTAssertEqual(stitched.height, total)
+        let expected = image(height: total) { self.drawPage($0, scroll: 0, height: total, columns: article) }
+        assertSameRows(stitched, expected, rows: 0..<total, columns: article)
+    }
+
     /// Vercel: a cookie box floating at the bottom appears once, at the end.
     func testFloatingBottomBoxAppearsOnceAtTheEnd() {
         func box(_ context: CGContext) {
