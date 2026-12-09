@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.11 — scroll capture under a banner that slides in (fork, 2026-12-09)
+
+- A banner that slides up from the bottom during a capture (Wikipedia's donation banner) no longer leaves a band of itself or its shadow across a line of text further up the image. It still appears once, at the end.
+- With such a banner on screen, the sidebar fill beside a contents column that scrolls on its own no longer wipes the first words of lines that end early.
+
 ## 4.3.10 — scroll capture ends cleanly at the height limit (fork, 2026-12-08)
 
 - A capture that reached the height limit (30,000 pixels by default) skipped the last step just above its end, when the capture held back rows at the bottom: the end came from the frame that no longer fit. It now comes from the last frame placed, and the image matches the page down to its last row.
