@@ -3268,6 +3268,7 @@ extension AppDelegate: OverlayWindowControllerDelegate {
         }
         scc.excludedWindowIDs = ownWindows
         scc.captureBelowWindowID = controller.scrollCaptureHUDWindowID ?? kCGNullWindowID
+        scc.hudFrame = { [weak controller] in controller?.scrollCaptureHUDFrame }
         scrollCaptureController = scc
 
         scc.onProgressChanged = { [weak self, weak controller] in

@@ -64,6 +64,45 @@ final class ScrollCaptureTargetTests: XCTestCase {
         XCTAssertFalse(ScrollCaptureTarget.isCovering(nil, target: target), "an empty spot covers nothing")
     }
 
+    /// Auto Scroll parked the pointer on the page, where its events went. On
+    /// Wikipedia it came to rest on links as the page scrolled under it, and a
+    /// link's preview card covered the rows being captured until the matcher
+    /// lost the page and Auto Scroll stopped. The events are aimed at the
+    /// selection now, and the pointer goes onto the HUD.
+    func testAutoScrollMovesThePointerOffThePageOntoTheHUD() throws {
+        let browser = CGRect(x: 0, y: 40, width: 1150, height: 770)
+        let selection = CGRect(x: 60, y: 140, width: 1070, height: 660)
+        let hud = CGRect(x: 445, y: 806, width: 300, height: 36)
+        // Where the drag that made the selection ended, when Auto Scroll
+        // starts by itself.
+        let place = try XCTUnwrap(ScrollCaptureController.autoScrollPointerPlacement(
+            pointer: CGPoint(x: 1129, y: 799), selection: selection, window: browser, hud: hud))
+        XCTAssertTrue(hud.contains(place))
+        XCTAssertLessThan(place.x, hud.midX, "on the label, clear of the buttons")
+        XCTAssertNotNil(ScrollCaptureController.autoScrollPointerPlacement(
+            pointer: CGPoint(x: 20, y: 400), selection: selection, window: browser, hud: hud),
+                        "beside the selection a preview card can still reach into it")
+        XCTAssertNotNil(ScrollCaptureController.autoScrollPointerPlacement(
+            pointer: CGPoint(x: 600, y: 400), selection: selection, window: nil, hud: hud),
+                        "with the window unknown, the selection stands in for it")
+
+        XCTAssertNil(ScrollCaptureController.autoScrollPointerPlacement(
+            pointer: CGPoint(x: 700, y: 824), selection: selection, window: browser, hud: hud),
+                     "already on the HUD, where it clicked Auto Scroll")
+        XCTAssertNil(ScrollCaptureController.autoScrollPointerPlacement(
+            pointer: CGPoint(x: 1200, y: 200), selection: selection, window: browser, hud: hud),
+                     "off the captured window: nothing on the page to hover")
+        XCTAssertNil(ScrollCaptureController.autoScrollPointerPlacement(
+            pointer: CGPoint(x: 600, y: 400), selection: selection, window: browser, hud: nil))
+    }
+
+    /// The events land in the upper part of the selection, away from where
+    /// new rows come in.
+    func testAutoScrollAimsItsEventsAtTheUpperPartOfTheSelection() {
+        let selection = CGRect(x: 60, y: 140, width: 1070, height: 660)
+        XCTAssertEqual(ScrollCaptureController.autoScrollEventLocation(in: selection), CGPoint(x: 595, y: 371))
+    }
+
     func testTheHUDNamesTheMostPressingProblem() {
         let covered = ScrollCaptureController.status(covered: true, lost: true, note: "note")
         XCTAssertEqual(covered, "Another window is in front of the capture — bring it back to continue")

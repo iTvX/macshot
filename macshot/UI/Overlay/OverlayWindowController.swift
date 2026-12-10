@@ -433,6 +433,7 @@ class OverlayWindowController {
 
     /// The scroll capture HUD's window; frames come from the windows below it.
     var scrollCaptureHUDWindowID: CGWindowID? { overlayView?.scrollCaptureHUDWindowID }
+    var scrollCaptureHUDFrame: NSRect? { overlayView?.scrollCaptureHUDFrame }
 
     /// macshot's windows on screen during scroll capture (HUD and frame).
     var scrollCaptureChromeWindowIDs: [CGWindowID] { overlayView?.scrollCaptureChromeWindowIDs ?? [] }

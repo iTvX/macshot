@@ -1,5 +1,8 @@
 # Changelog
 
+## 4.3.12 — Auto Scroll keeps the pointer off the page (fork, 2026-12-10)
+
+- Auto Scroll used to park the pointer on the page to aim its scroll events, and links passed under it as the page scrolled. On Wikipedia this opened link preview cards over the rows being captured. A card could end up in the image, or throw the stitching off until Auto Scroll stopped. Each scroll event now carries its own target in the selection, and the pointer is sent back right after it. A pointer resting over the captured window moves onto the scroll capture bar, next to Stop.
 ## 4.3.11 — scroll capture under a banner that slides in (fork, 2026-12-09)
 
 - A banner that slides up from the bottom during a capture (Wikipedia's donation banner) no longer leaves a band of itself or its shadow across a line of text further up the image. It still appears once, at the end.

@@ -122,15 +122,29 @@ nonisolated enum ScrollCaptureInput {
                 mouseButton: .left)?.post(tap: .cghidEventTap)
     }
 
-    /// One scroll wheel event; positive `amount` scrolls the content down.
+    /// One scroll wheel event at `location` (global, top-left origin);
+    /// positive `amount` scrolls the content down.
+    ///
+    /// The window server hands it to the window at `location` and takes the
+    /// pointer there with it, so the pointer is sent straight back, in the
+    /// same stream so that it follows the scroll. Resting on the page it would
+    /// hover whatever scrolls under it, and a link's preview card (Wikipedia)
+    /// or a hover menu would cover the rows being captured. (Events posted to
+    /// the app's process instead never scrolled Chrome.)
     ///
     /// Posted into the login session, past the HID level: mouse utilities
     /// (Mac Mouse Fix, BetterTouchTool…) tap there and rewrite wheel events
     /// into smoothed, possibly reversed gestures, which would make every step
     /// unpredictable.
-    static func postScroll(_ step: AutoScrollPlanner.Step) {
+    static func postScroll(_ step: AutoScrollPlanner.Step, at location: CGPoint) {
+        let pointer = pointerLocation
         let units: CGScrollEventUnit = step.unit == .pixel ? .pixel : .line
-        CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 1,
-                wheel1: -step.amount, wheel2: 0, wheel3: 0)?.post(tap: .cgSessionEventTap)
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 1,
+                                  wheel1: -step.amount, wheel2: 0, wheel3: 0) else { return }
+        event.location = location
+        event.post(tap: .cgSessionEventTap)
+        guard pointer != location else { return }
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pointer,
+                mouseButton: .left)?.post(tap: .cgSessionEventTap)
     }
 }

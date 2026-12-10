@@ -339,6 +339,7 @@ Copy to clipboard, Save to file (PNG/JPEG/HEIC/WebP), Pin (floating always-on-to
   - `NSApp.activate(options: .activateIgnoringOtherApps)` is the only reliable way to switch focus to another app — plain `activate()` and `NSApp.deactivate()` do not reliably transfer focus on macOS 26.
   - `NSApp.hide(nil)` transfers focus but hides ALL windows and can suspend the Carbon event loop that global hotkeys depend on — don't reintroduce it.
   - **Scroll capture hands focus to the window under the selection** (`ScrollCaptureController.focus`) and then only stitches frames and posts Auto Scroll events while that app's window is still frontmost at the selection's centre (`ScrollCaptureTarget.isCovering`). If another app's window comes in front, frames are not stitched, Auto Scroll waits and the HUD says so; the first frame is not taken from a covering window (focus is handed over again). Never stitch or scroll whatever happens to be on top.
+  - **Auto Scroll keeps the pointer off the page.** Its wheel events are aimed at the selection (`ScrollCaptureInput.postScroll(_:at:)`: located session events, with the pointer sent straight back behind each one), and a pointer over the captured window is parked on the HUD (`autoScrollPointerPlacement`). Resting on the page it hovered links as they scrolled under it, and Wikipedia's preview cards covered the rows being captured. Events posted to the app's process (`postToPid`) never scrolled Chrome.
 
 ## Tests
 
