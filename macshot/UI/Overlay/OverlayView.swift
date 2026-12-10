@@ -808,6 +808,9 @@ class OverlayView: NSView {
         return CGWindowID(number)
     }
 
+    /// The HUD's frame in screen coordinates while scroll capture runs.
+    var scrollCaptureHUDFrame: NSRect? { scrollCaptureHUDPanel?.frame }
+
     /// macshot's windows on screen during scroll capture: the HUD and the frame.
     var scrollCaptureChromeWindowIDs: [CGWindowID] {
         (scrollCaptureHUDWindowID.map { [$0] } ?? []) + (scrollCaptureFrame?.windowIDs ?? [])

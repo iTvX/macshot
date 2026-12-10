@@ -40,6 +40,9 @@ final class ScrollCaptureController {
     /// Frames are composited from the windows below this one (the HUD), which
     /// keeps it — and anything else macshot shows above it — out of the image.
     var captureBelowWindowID: CGWindowID = kCGNullWindowID
+    /// The HUD's frame (AppKit screen coordinates): where Auto Scroll leaves
+    /// the pointer.
+    var hudFrame: () -> NSRect? = { nil }
 
     // MARK: - Settings
 
@@ -54,6 +57,7 @@ final class ScrollCaptureController {
     private let screen: NSScreen
     private let backingScale: CGFloat
     private var captureRectCG: CGRect = .zero  // global, top-left origin
+    private var primaryScreenHeight: CGFloat = 0
     private var phase = Phase.idle
 
     private var grabber: ScrollFrameGrabber?
@@ -110,9 +114,8 @@ final class ScrollCaptureController {
         frozenDetectionEnabled = ud.object(forKey: "scrollFrozenDetection") as? Bool ?? true
 
         // AppKit coordinates → global CG coordinates (top-left origin).
-        let primaryScreenH = NSScreen.screens.first?.frame.height ?? screen.frame.height
-        captureRectCG = CGRect(x: captureRect.minX, y: primaryScreenH - captureRect.maxY,
-                               width: captureRect.width, height: captureRect.height)
+        primaryScreenHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        captureRectCG = globalRect(captureRect)
 
         let target = ScrollCaptureTarget.window(
             at: CGPoint(x: captureRectCG.midX, y: captureRectCG.midY), excluding: Set(excludedWindowIDs))
@@ -253,6 +256,11 @@ final class ScrollCaptureController {
         AppDelegate.activateApp(application)
     }
 
+    /// AppKit screen coordinates → global CG coordinates (top-left origin).
+    private func globalRect(_ rect: NSRect) -> CGRect {
+        CGRect(x: rect.minX, y: primaryScreenHeight - rect.maxY, width: rect.width, height: rect.height)
+    }
+
     private func targetIsCovered(_ target: ScrollCaptureTarget) async -> Bool {
         let center = CGPoint(x: captureRectCG.midX, y: captureRectCG.midY)
         let excluded = Set(excludedWindowIDs)
@@ -269,8 +277,8 @@ final class ScrollCaptureController {
         let covered = await targetIsCovered(target)
         guard phase == .active || phase == .finishing, covered != isCovered else { return covered }
         isCovered = covered
-        // The pointer may have moved while something else was in front; scroll
-        // events go to the window under it.
+        // The pointer may have moved back onto the page while something else
+        // was in front.
         if !covered, autoScrollActive { needsPointerPlacement = true }
         if currentStatus != statusMessage {
             statusMessage = currentStatus
@@ -413,7 +421,9 @@ final class ScrollCaptureController {
     /// pointer sizes. The stitcher keeps it out of the page.
     private func pointerRect(in image: CGImage) -> CGRect? {
         let mouse = NSEvent.mouseLocation
-        guard captureRect.insetBy(dx: -40, dy: -40).contains(mouse) else { return nil }
+        // On the HUD it hovers nothing on the page, and the HUD isn't in the grab.
+        guard captureRect.insetBy(dx: -40, dy: -40).contains(mouse),
+              !(hudFrame()?.contains(mouse) ?? false) else { return nil }
         let scale = CGFloat(image.width) / max(1, captureRect.width)
         let x = (mouse.x - captureRect.minX) * scale, y = (captureRect.maxY - mouse.y) * scale
         // The hotspot is the arrow's tip: the pointer extends down and right.
@@ -529,11 +539,25 @@ final class ScrollCaptureController {
         onProgressChanged?()
     }
 
-    /// Scroll events go to the window under the pointer, so it's parked inside
-    /// the selection — in the upper part, away from where new rows come in,
-    /// so hover highlights stay out of them.
-    private var autoScrollPointerLocation: CGPoint {
-        CGPoint(x: captureRectCG.midX, y: captureRectCG.minY + captureRectCG.height * 0.35)
+    /// Where Auto Scroll's events land in the selection (global, top-left
+    /// origin): in the upper part, away from where new rows come in.
+    static func autoScrollEventLocation(in selection: CGRect) -> CGPoint {
+        CGPoint(x: selection.midX, y: selection.minY + selection.height * 0.35)
+    }
+
+    /// Where the pointer goes before Auto Scroll steps, or nil to leave it.
+    /// All global, top-left origin; `window` is the captured window's frame,
+    /// if it's known, and the selection stands in for it otherwise.
+    ///
+    /// Auto Scroll's events are aimed at the selection, not at the pointer,
+    /// and on the page the pointer would hover whatever scrolls under it: a
+    /// link's preview card (Wikipedia) or a hover menu then covers rows being
+    /// captured, until the matcher loses the page. So a pointer over the
+    /// captured window goes onto the HUD, next to Stop; anywhere else it stays.
+    static func autoScrollPointerPlacement(pointer: CGPoint, selection: CGRect,
+                                           window: CGRect?, hud: CGRect?) -> CGPoint? {
+        guard (window ?? selection).contains(pointer), let hud, !hud.contains(pointer) else { return nil }
+        return CGPoint(x: hud.minX + min(40, hud.width / 4), y: hud.midY)
     }
 
     private func autoScrollStep() async {
@@ -547,13 +571,17 @@ final class ScrollCaptureController {
         guard phase == .active, autoScrollActive else { return }
         if needsPointerPlacement {
             needsPointerPlacement = false
-            ScrollCaptureInput.movePointer(to: autoScrollPointerLocation)
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            guard phase == .active, autoScrollActive else { return }
+            if let place = Self.autoScrollPointerPlacement(
+                pointer: ScrollCaptureInput.pointerLocation, selection: captureRectCG,
+                window: target?.bounds, hud: hudFrame().map(globalRect)) {
+                ScrollCaptureInput.movePointer(to: place)
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard phase == .active, autoScrollActive else { return }
+            }
         }
         let step = stepPlanner.nextStep()
         planner = stepPlanner
-        ScrollCaptureInput.postScroll(step)
+        ScrollCaptureInput.postScroll(step, at: Self.autoScrollEventLocation(in: captureRectCG))
         await waitForSettledContent(grabber: grabber, engine: engine)
         guard phase == .active, autoScrollActive else { return }
         // Something may have come in front while the page moved.
