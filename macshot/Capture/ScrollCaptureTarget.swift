@@ -96,8 +96,52 @@ nonisolated struct ScrollCaptureTarget: Sendable {
     }
 }
 
-/// Synthetic input for scroll capture. Posting events needs Accessibility
-/// access, which scroll capture checks before it starts.
+/// What scroll capture may do to other apps.
+///
+/// Capturing and stitching what the user scrolls needs Screen Recording and
+/// nothing else: the window list, a global scroll-wheel monitor, activating
+/// an app and the Escape hot key all work without further access. Auto Scroll,
+/// a synthetic pointer move and raising one window of another app need the
+/// control permission: Accessibility up to macOS 27.2, System & App Protection
+/// Override from 27.3, where only the grant for all apps ("Override System
+/// Protections") lets synthetic events through; a grant for chosen apps
+/// passes the Accessibility API but not posted events.
+nonisolated enum ScrollCaptureAccess {
+
+    /// How far Auto Scroll may go.
+    enum AutoScroll: Equatable, Sendable {
+        /// Events reach other apps.
+        case allowed
+        /// Only some access (macOS 27.3's grant for chosen apps): try, and
+        /// tell the user about the permission if the page doesn't move.
+        case partial
+        /// No access at all.
+        case missing
+    }
+
+    /// Synthetic input reaches other apps. A legacy Accessibility grant
+    /// passes this too.
+    static var canControlApps: Bool { CGPreflightPostEventAccess() }
+
+    static var autoScroll: AutoScroll {
+        autoScroll(canPostEvents: canControlApps, isTrusted: AXIsProcessTrusted())
+    }
+
+    static func autoScroll(canPostEvents: Bool, isTrusted: Bool) -> AutoScroll {
+        if canPostEvents { return .allowed }
+        return isTrusted ? .partial : .missing
+    }
+
+    /// Asks macOS for the control permission. It shows its own alert, with a
+    /// button to System Settings, the first time; later it lists MacShot there.
+    static func requestControl() {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
+}
+
+/// Synthetic input for scroll capture. Posting events needs the control
+/// permission (`ScrollCaptureAccess`): Auto Scroll checks it before it starts.
 nonisolated enum ScrollCaptureInput {
 
     /// Where the pointer is, in global top-left coordinates.

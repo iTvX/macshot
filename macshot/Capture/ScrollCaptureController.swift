@@ -153,7 +153,10 @@ final class ScrollCaptureController {
         // them; hand it over the way that click would.
         if let target { await focus(target) }
         guard phase == .starting else { return }
-        ScrollCaptureInput.refreshPointer()
+        // Lets the window under the pointer update its hover and scroll
+        // target. It's synthetic input, so only with the control permission;
+        // the user's own wheel reaches the window without it.
+        if ScrollCaptureAccess.canControlApps { ScrollCaptureInput.refreshPointer() }
         // Let the window redraw in its focused appearance before the first frame.
         try? await Task.sleep(nanoseconds: 120_000_000)
         guard phase == .starting else { return }
@@ -168,10 +171,13 @@ final class ScrollCaptureController {
         lastScrollActivity = now
         apply(first)
 
-        if autoScrollEnabled {
+        if autoScrollEnabled, ScrollCaptureAccess.autoScroll != .missing {
             startAutoScroll()
         } else {
+            // Without the control permission the capture still runs, on the
+            // user's own scrolling.
             startManualScrollMonitors()
+            if autoScrollEnabled { showAutoScrollPermissionNote() }
         }
     }
 
@@ -240,19 +246,28 @@ final class ScrollCaptureController {
 
     /// Raises the target window and activates its app, unless it already has
     /// the focus.
+    ///
+    /// Raising one window of another app goes through the Accessibility API,
+    /// so it needs the control permission. Without it the app is only
+    /// activated, which brings its front window: usually the one being
+    /// captured, and if not, the coverage check pauses the capture and says so.
     /// - Parameter force: raise and activate even when the app already has the
     ///   window focused: another app's window can be in front of it anyway.
     private func focus(_ target: ScrollCaptureTarget, force: Bool = false) async {
         guard target.processID != getpid(),
               let application = NSRunningApplication(processIdentifier: target.processID) else { return }
+        let canRaise = ScrollCaptureAccess.canControlApps
         if !force {
             let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processID
-            let alreadyFocused = await offMain { isFrontmost && target.isFocusedWindow() }
+            var alreadyFocused = isFrontmost
+            if isFrontmost, canRaise { alreadyFocused = await offMain { target.isFocusedWindow() } }
             guard !alreadyFocused else { return }
         }
         guard phase == .starting else { return }
-        await offMain { target.raiseWindow() }
-        guard phase == .starting else { return }
+        if canRaise {
+            await offMain { target.raiseWindow() }
+            guard phase == .starting else { return }
+        }
         AppDelegate.activateApp(application)
     }
 
@@ -514,9 +529,33 @@ final class ScrollCaptureController {
         guard phase == .active else { return }
         if autoScrollActive {
             stopAutoScroll(note: nil)
+        } else if ScrollCaptureAccess.autoScroll == .missing {
+            // The capture goes on with the user's scrolling. macOS shows its
+            // own alert, with a button to System Settings.
+            ScrollCaptureAccess.requestControl()
+            showAutoScrollPermissionNote()
         } else {
             startAutoScroll()
         }
+    }
+
+    /// Says on the HUD that Auto Scroll needs the control permission. The
+    /// note clears once the user scrolls.
+    private func showAutoScrollPermissionNote() {
+        autoScrollNote = Self.autoScrollPermissionNote
+        statusMessage = currentStatus
+        onProgressChanged?()
+    }
+
+    static var autoScrollPermissionNote: String {
+        L("Auto Scroll needs permission to control other apps — allow macshot in Privacy & Security, or scroll manually")
+    }
+
+    /// Why Auto Scroll gave up on a window that never moved: the permission,
+    /// if events can't reach other apps (macOS 27.3's grant for chosen apps
+    /// passes the Accessibility check but not posted events).
+    static func cannotScrollNote(canControlApps: Bool) -> String {
+        canControlApps ? L("Auto Scroll can't scroll this window — scroll manually") : autoScrollPermissionNote
     }
 
     private func startAutoScroll() {
@@ -600,7 +639,7 @@ final class ScrollCaptureController {
         case .reachedEnd:
             stopSession()
         case .cannotScroll:
-            stopAutoScroll(note: L("Auto Scroll can't scroll this window — scroll manually"))
+            stopAutoScroll(note: Self.cannotScrollNote(canControlApps: ScrollCaptureAccess.canControlApps))
         }
     }
 

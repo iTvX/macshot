@@ -2,6 +2,8 @@ import Cocoa
 
 /// Catches Escape for an active scroll capture while another app has keyboard
 /// focus, and swallows it so the app being captured doesn't also act on it.
+/// The fallback for `ScrollCaptureEscapeHotKey`: a tap that can drop events
+/// needs the control permission.
 ///
 /// The event tap runs on its own thread: a tap serviced by the main run loop
 /// holds back the whole session's input whenever the main thread is busy.

@@ -1,3 +1,4 @@
+import Carbon
 import CoreGraphics
 import XCTest
 
@@ -101,6 +102,36 @@ final class ScrollCaptureTargetTests: XCTestCase {
     func testAutoScrollAimsItsEventsAtTheUpperPartOfTheSelection() {
         let selection = CGRect(x: 60, y: 140, width: 1070, height: 660)
         XCTAssertEqual(ScrollCaptureController.autoScrollEventLocation(in: selection), CGPoint(x: 595, y: 371))
+    }
+
+    /// Scroll capture needs only Screen Recording; Auto Scroll needs events to
+    /// reach other apps. On macOS 27.3 a grant for chosen apps passes the
+    /// Accessibility check but not posted events: Auto Scroll then tries, and
+    /// names the permission if the page doesn't move.
+    func testAutoScrollGoesAsFarAsTheControlPermission() {
+        XCTAssertEqual(ScrollCaptureAccess.autoScroll(canPostEvents: true, isTrusted: true), .allowed)
+        XCTAssertEqual(ScrollCaptureAccess.autoScroll(canPostEvents: true, isTrusted: false), .allowed,
+                       "a legacy grant can come through the event check alone")
+        XCTAssertEqual(ScrollCaptureAccess.autoScroll(canPostEvents: false, isTrusted: true), .partial)
+        XCTAssertEqual(ScrollCaptureAccess.autoScroll(canPostEvents: false, isTrusted: false), .missing)
+
+        XCTAssertEqual(ScrollCaptureController.cannotScrollNote(canControlApps: true),
+                       "Auto Scroll can't scroll this window — scroll manually")
+        XCTAssertEqual(ScrollCaptureController.cannotScrollNote(canControlApps: false),
+                       ScrollCaptureController.autoScrollPermissionNote)
+        XCTAssertTrue(ScrollCaptureController.autoScrollPermissionNote.contains("Privacy & Security"))
+    }
+
+    /// Escape cancels through a hot key that needs no permission. Its handler
+    /// shares the event dispatcher with `HotkeyManager`'s, so each passes on
+    /// the other's events.
+    func testTheEscapeHotKeyTakesOnlyItsOwnEvents() {
+        XCTAssertEqual(ScrollCaptureEscapeHotKey.modifierSets, [0, UInt32(shiftKey)])
+        XCTAssertTrue(ScrollCaptureEscapeHotKey.isOwn(EventHotKeyID(signature: 0x4D53_4553, id: 1)))
+        XCTAssertTrue(ScrollCaptureEscapeHotKey.isOwn(EventHotKeyID(signature: 0x4D53_4553, id: 2)))
+        XCTAssertFalse(ScrollCaptureEscapeHotKey.isOwn(EventHotKeyID(signature: 0x4D53_4553, id: 3)))
+        XCTAssertFalse(ScrollCaptureEscapeHotKey.isOwn(EventHotKeyID(signature: 0x4D53_4854, id: 1)),
+                       "HotkeyManager's signature")
     }
 
     func testTheHUDNamesTheMostPressingProblem() {

@@ -465,6 +465,7 @@
 "Scrolled too fast — scroll back a little" = "Scrolled too fast — scroll back a little";
 "Another window is in front of the capture — bring it back to continue" = "Another window is in front of the capture — bring it back to continue";
 "Auto Scroll can't scroll this window — scroll manually" = "Auto Scroll can't scroll this window — scroll manually";
+"Auto Scroll needs permission to control other apps — allow macshot in Privacy & Security, or scroll manually" = "Auto Scroll needs permission to control other apps — allow macshot in Privacy & Security, or scroll manually";
 
 /* Effects Picker (Adjust popover) */
 "Presets" = "Presets";

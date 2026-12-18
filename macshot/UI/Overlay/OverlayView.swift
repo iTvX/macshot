@@ -797,6 +797,7 @@ class OverlayView: NSView {
     var scrollCaptureStatus: String?
     private var scrollCaptureHUDPanel: ScrollCaptureHUDPanel?
     private var scrollCaptureFrame: ScrollCaptureFrameWindows?
+    private var scrollCaptureEscapeHotKey: ScrollCaptureEscapeHotKey?
     private var scrollCaptureEscape: ScrollCaptureEscapeInterceptor?
     private var scrollCaptureKeyMonitor: Any?
     private var scrollCaptureLocalKeyMonitor: Any?
@@ -828,20 +829,26 @@ class OverlayView: NSView {
         scrollCaptureAutoScrolling = false
         scrollCaptureStatus = nil
 
-        // Escape cancels. The captured app has keyboard focus, so a tap
-        // catches the key — and keeps it from reaching that app too. The
-        // global monitor is the fallback when the tap can't be installed;
-        // the local one covers macshot's own windows.
-        let interceptor = ScrollCaptureEscapeInterceptor { [weak self] in
-            Task { @MainActor [weak self] in self?.requestScrollCaptureCancel() }
-        }
-        if interceptor.start() {
-            scrollCaptureEscape = interceptor
+        // Escape cancels. The captured app has keyboard focus, so a hot key
+        // catches the key, and keeps it from reaching that app too; it needs
+        // no permission. If it can't be registered, an event tap does the same
+        // with the control permission, and a global monitor without the
+        // swallowing; the local monitor covers macshot's own windows.
+        let hotKey = ScrollCaptureEscapeHotKey { [weak self] in self?.requestScrollCaptureCancel() }
+        if hotKey.register() {
+            scrollCaptureEscapeHotKey = hotKey
         } else {
-            // Its thread may still be getting there: make sure it never does.
-            interceptor.stop()
-            scrollCaptureKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                if event.keyCode == 53 { self?.requestScrollCaptureCancel() }
+            let interceptor = ScrollCaptureEscapeInterceptor { [weak self] in
+                Task { @MainActor [weak self] in self?.requestScrollCaptureCancel() }
+            }
+            if interceptor.start() {
+                scrollCaptureEscape = interceptor
+            } else {
+                // Its thread may still be getting there: make sure it never does.
+                interceptor.stop()
+                scrollCaptureKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    if event.keyCode == 53 { self?.requestScrollCaptureCancel() }
+                }
             }
         }
         scrollCaptureLocalKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -889,6 +896,8 @@ class OverlayView: NSView {
         scrollCaptureAutoScrolling = false
         scrollCaptureStatus = nil
 
+        scrollCaptureEscapeHotKey?.unregister()
+        scrollCaptureEscapeHotKey = nil
         scrollCaptureEscape?.stop()
         scrollCaptureEscape = nil
         if let m = scrollCaptureKeyMonitor { NSEvent.removeMonitor(m); scrollCaptureKeyMonitor = nil }

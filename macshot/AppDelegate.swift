@@ -3222,25 +3222,9 @@ extension AppDelegate: OverlayWindowControllerDelegate {
     }
 
     func overlayDidRequestScrollCapture(_ controller: OverlayWindowController, rect: NSRect, screen: NSScreen) {
-        if !AXIsProcessTrusted() {
-            dismissOverlays()
-            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
-            AXIsProcessTrustedWithOptions(opts)
-            let alert = NSAlert()
-            alert.messageText = L("Accessibility Access Required")
-            alert.informativeText = L("macshot needs Accessibility permission for scroll capture. Please grant access in System Settings, then try again.")
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: L("Open Settings"))
-            alert.addButton(withTitle: L("Cancel"))
-            let response = alert.runModal()
-            if response == .alertFirstButtonReturn {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-            return
-        }
-
+        // Scroll capture needs only Screen Recording, which the capture that
+        // led here already has. Auto Scroll asks for the control permission
+        // itself, when the user turns it on (`ScrollCaptureAccess`).
         scrollCaptureOverlayController = controller
 
         // Read max height for the overlay HUD progress bar
@@ -3348,40 +3332,8 @@ extension AppDelegate: OverlayWindowControllerDelegate {
 
     func overlayDidRequestToggleAutoScroll(_ controller: OverlayWindowController) {
         guard let scc = scrollCaptureController else { return }
-
-        // If turning on, check Accessibility permission first
-        if !scc.autoScrollActive {
-            if !AXIsProcessTrusted() {
-                // Cancel session without delivering a result, then dismiss overlays
-                scc.onProgressChanged = nil
-                scc.onPreviewUpdated = nil
-                scc.onSessionDone = nil
-                scc.cancelSession()
-                scrollCaptureController = nil
-                scrollCapturePreviewPanel?.close()
-                scrollCapturePreviewPanel = nil
-                scrollCaptureOverlayController?.setScrollCaptureState(isActive: false)
-                scrollCaptureOverlayController = nil
-                dismissOverlays()
-
-                let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
-                AXIsProcessTrustedWithOptions(opts)
-                let alert = NSAlert()
-                alert.messageText = L("Accessibility Access Required")
-                alert.informativeText = L("macshot needs Accessibility permission to auto-scroll other apps. Please grant access in System Settings, then try again.")
-                alert.alertStyle = .warning
-                alert.addButton(withTitle: L("Open Settings"))
-                alert.addButton(withTitle: L("Cancel"))
-                let response = alert.runModal()
-                if response == .alertFirstButtonReturn {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-                return
-            }
-        }
-
+        // Without the control permission this keeps the capture going on the
+        // user's own scrolling and says so on the HUD.
         scc.toggleAutoScroll()
         let autoScrolling = scc.isActive && scc.autoScrollActive
         controller.updateScrollCaptureProgress(
