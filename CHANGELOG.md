@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.13 — scroll capture without the control permission (fork, 2026-12-18)
+
+- Scroll capture no longer asks for Accessibility, called System & App Protection Override from macOS 27.3, before it starts. Capturing and stitching what you scroll yourself needs only Screen Recording, in every app. On 27.3 the old request led to a choice between picking apps one by one and confirming five risks to override system protections.
+- Only Auto Scroll needs that permission, because it sends scroll events to another app. Turned on without it, Auto Scroll asks macOS once and the capture carries on with your own scrolling, with a note on the scroll capture bar. It used to end the capture. On 27.3, a grant for chosen apps passes the Accessibility API but not sent events: Auto Scroll then names the permission if the page doesn't move.
+- Escape still cancels a scroll capture while the captured app has the keyboard, now through a system hot key, which needs no permission. macshot no longer shows up as controlling your Mac while a scroll capture runs.
 ## 4.3.12 — Auto Scroll keeps the pointer off the page (fork, 2026-12-10)
 
 - Auto Scroll used to park the pointer on the page to aim its scroll events, and links passed under it as the page scrolled. On Wikipedia this opened link preview cards over the rows being captured. A card could end up in the image, or throw the stitching off until Auto Scroll stopped. Each scroll event now carries its own target in the selection, and the pointer is sent back right after it. A pointer resting over the captured window moves onto the scroll capture bar, next to Stop.
