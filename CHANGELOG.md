@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.3.14 — upstream fixes for redaction, Last Area and presets (fork, 2026-12-23)
+
+Adapted from upstream macshot 4.5.0-beta.3 and beta.4:
+
+- Solid redactions now cover strips four points wide or narrower, which were left uncovered in the exported image, and stay opaque if their color has transparency. Recheck older exports that used very thin strips.
+- Capture Last Area keeps the last area you actually captured. Cancelling a new selection no longer replaces it.
+- A ratio or resolution picked before selecting applies to that capture only, unless Keep is on. It used to stay for every later capture.
+- Saved Retina PNGs record their pixel density, so apps that read it open them at the intended size. Images on the clipboard are unchanged.
+- Window snapping recognizes other apps' floating windows in front of regular ones.
+- With English first and Simplified Chinese second among the system languages, text recognition tries Chinese first. Lines that mix both come out garbled less often.
+- Pixelate blocks are the same size in points on every display. They were twice as large on non-Retina displays.
+- The capture and recording countdowns keep running while macshot's menu is open.
+
 ## 4.3.13 — scroll capture without the control permission (fork, 2026-12-18)
 
 - Scroll capture no longer asks for Accessibility, called System & App Protection Override from macOS 27.3, before it starts. Capturing and stitching what you scroll yourself needs only Screen Recording, in every app. On 27.3 the old request led to a choice between picking apps one by one and confirming five risks to override system protections.
