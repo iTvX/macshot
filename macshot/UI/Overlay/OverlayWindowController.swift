@@ -461,7 +461,6 @@ class OverlayWindowController {
     /// composition cache survives `orderOut`).
     func dismiss() {
         sessionGeneration &+= 1
-        saveSelectionIfNeeded()
         overlayView?.reset()
         overlayView?.screenshotImage = nil
         overlayView?.captureSourceImage = nil
@@ -495,7 +494,17 @@ class OverlayWindowController {
         overlayWindow = nil
     }
 
-    private func saveSelectionIfNeeded() {
+    /// Dismisses after the user accepted this selection.
+    private func dismissConfirmedSelection() {
+        rememberSelection()
+        dismiss()
+    }
+
+    /// Saves the selection for Capture Last Area. Only the controller that
+    /// accepts a capture calls it: a pooled overlay is also dismissed on
+    /// Escape, on Space changes and when another display's capture is
+    /// confirmed, and none of those may replace the last area.
+    func rememberSelection() {
         guard let view = overlayView, view.state == .selected,
             view.selectionRect.width > 1, view.selectionRect.height > 1
         else { return }
@@ -656,7 +665,7 @@ extension OverlayWindowController: OverlayViewDelegate {
 
         // Dismiss immediately — user is free to continue working
         playCopySound()
-        dismiss()
+        dismissConfirmedSelection()
 
         // Apply post-processing if needed
         var finalImage = compositedImage
@@ -689,7 +698,7 @@ extension OverlayWindowController: OverlayViewDelegate {
         let annotationData = currentAnnotationDataForHistory()
         image = applyBeautifyIfNeeded(image) ?? image
         playCopySound()
-        dismiss()
+        dismissConfirmedSelection()
         overlayDelegate?.overlayDidRequestPin(self, image: image, annotationData: annotationData)
     }
 
@@ -707,7 +716,7 @@ extension OverlayWindowController: OverlayViewDelegate {
                 // newer capture: the result must not dismiss it or open a window.
                 guard let self = self, self.sessionGeneration == generation else { return }
                 self.playCopySound()
-                self.dismiss()
+                self.dismissConfirmedSelection()
                 self.overlayDelegate?.overlayDidRequestOCR(self, result: result, image: image)
             }
         }
@@ -719,7 +728,7 @@ extension OverlayWindowController: OverlayViewDelegate {
         let annotationData = currentAnnotationDataForHistory()
         image = applyBeautifyIfNeeded(image) ?? image
         playCopySound()
-        dismiss()
+        dismissConfirmedSelection()
         overlayDelegate?.overlayDidRequestUpload(self, image: image, annotationData: annotationData)
         #endif
     }
@@ -762,7 +771,7 @@ extension OverlayWindowController: OverlayViewDelegate {
                 self.shareDelegate = nil
                 self.playCopySound()
                 let img = image
-                self.dismiss()
+                self.dismissConfirmedSelection()
                 self.overlayDelegate?.overlayDidConfirm(self, capturedImage: img, annotationData: annotationData)
             },
             onDismiss: { [weak self] in
@@ -915,7 +924,7 @@ extension OverlayWindowController: OverlayViewDelegate {
         let stroke = view.currentStrokeWidth
         let editState = view.captureEditState()
 
-        dismiss()
+        dismissConfirmedSelection()
         overlayDelegate?.overlayDidCancel(self)
         DetachedEditorWindowController.open(
             image: image, tool: tool, color: color, strokeWidth: stroke,
@@ -984,7 +993,7 @@ extension OverlayWindowController: OverlayViewDelegate {
                             copyPathToClipboard: mode.copyPathOverride)
                     }
                     self.playCopySound()
-                    self.dismiss()
+                    self.dismissConfirmedSelection()
                     self.overlayDelegate?.overlayDidConfirm(self, capturedImage: finalNSImage, annotationData: nil)
                 }
             } catch {
@@ -1033,7 +1042,7 @@ extension OverlayWindowController: OverlayViewDelegate {
             annotationData = nil
         }
 
-        dismiss()
+        dismissConfirmedSelection()
 
         // Apply post-processing
         var image = compositedImage
@@ -1076,7 +1085,7 @@ extension OverlayWindowController: OverlayViewDelegate {
         }
         let annotationData = currentAnnotationDataForHistory()
 
-        dismiss()
+        dismissConfirmedSelection()
         overlayDelegate?.overlayDidConfirm(self, capturedImage: image, annotationData: annotationData)
         ImageSaveService.saveToConfiguredFolder(
             image,
@@ -1111,7 +1120,7 @@ extension OverlayWindowController: OverlayViewDelegate {
             guard let self = self else { return }
             if success {
                 self.playCopySound()
-                self.dismiss()
+                self.dismissConfirmedSelection()
                 self.overlayDelegate?.overlayDidConfirm(self, capturedImage: nil, annotationData: nil)
             } else {
                 // Save cancelled — return to the active capture, mouse-interactive.
