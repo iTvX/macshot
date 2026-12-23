@@ -1463,10 +1463,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // Each controller's NSPanel was created and warmed at launch / pool
         // rebuild, so WindowServer's per-window cache is already hot.
         var controllers: [OverlayWindowController] = []
+        let presetSession = OverlayView.PresetSession()
         for screen in screens {
             let controller = measureCaptureTiming("acquire pooled overlay") {
                 pooledController(for: screen)
             }
+            controller.usePresetSession(presetSession)
             controller.overlayDelegate = self
             if let trace = captureTimingTrace {
                 controller.timingMark = { label in trace.mark(label) }

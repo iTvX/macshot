@@ -969,14 +969,27 @@ class OverlayView: NSView {
     /// Stored in UserDefaults so a new selection starts already constrained.
     var keepRatioForNextCaptures: Bool {
         get { UserDefaults.standard.bool(forKey: "keepAspectRatio") }
-        set { UserDefaults.standard.set(newValue, forKey: "keepAspectRatio") }
+        set {
+            let current = activePreSelectionPreset
+            UserDefaults.standard.set(newValue, forKey: "keepAspectRatio")
+            // Keep the current capture intact even when persistence is disabled.
+            presetSession.preset = newValue ? .freeform : current
+            storePreSelectionPreset(newValue ? current : .freeform)
+        }
     }
     /// The persisted ratio value. Zero means freeform/no locked ratio.
     private var persistedAspect: CGFloat {
         get { CGFloat(UserDefaults.standard.double(forKey: "keepAspectRatioValue")) }
         set { UserDefaults.standard.set(Double(newValue), forKey: "keepAspectRatioValue") }
     }
-    private enum PreSelectionPreset {
+    /// The preset for this capture only, while "keep" is off. Shared by the
+    /// displays taking part in one capture.
+    final class PresetSession {
+        var preset: PreSelectionPreset = .freeform
+    }
+    var presetSession = PresetSession()
+
+    enum PreSelectionPreset: Equatable {
         case freeform
         case ratio(CGFloat)
         case resolution(w: Int, h: Int)
@@ -2622,19 +2635,7 @@ class OverlayView: NSView {
             return ResolutionPresetsView.Row(title: preset.label, isSelected: selected) { [weak self] in
                 PopoverHelper.dismiss()
                 guard let self else { return }
-                // A choice made on an active selection only persists into the
-                // next capture when "keep ratio for next captures" is on. When
-                // it's off, apply to the current selection but clear any
-                // pre-selection preset so the next capture starts freeform.
-                if self.keepRatioForNextCaptures {
-                    if let aspect = preset.aspectValue {
-                        self.setPreSelectionPreset(.ratio(aspect))
-                    } else {
-                        self.setPreSelectionPreset(.freeform)
-                    }
-                } else {
-                    self.setPreSelectionPreset(.freeform)
-                }
+                self.setPreSelectionPreset(preset.aspectValue.map(PreSelectionPreset.ratio) ?? .freeform)
                 self.applyLockedAspect(preset.aspectValue)
                 self.persistRatioIfNeeded()
             }
@@ -2652,12 +2653,7 @@ class OverlayView: NSView {
                 PopoverHelper.dismiss()
                 guard let self else { return }
                 let aspect = self.currentSelectionAspect ?? curAspect
-                // Persist for the next capture only when keep-ratio is on.
-                if self.keepRatioForNextCaptures {
-                    self.setPreSelectionPreset(.ratio(aspect))
-                } else {
-                    self.setPreSelectionPreset(.freeform)
-                }
+                self.setPreSelectionPreset(.ratio(aspect))
                 self.applyLockedAspect(aspect)
                 self.persistRatioIfNeeded()
             }
@@ -2673,14 +2669,7 @@ class OverlayView: NSView {
             return ResolutionPresetsView.Row(title: preset.label, isSelected: preSelectionPreset(activePreset, selects: preset)) { [weak self] in
                 PopoverHelper.dismiss()
                 guard let self else { return }
-                // Same rule for fixed resolutions: only persist for the next
-                // capture when keep-ratio is on; otherwise this resolution
-                // applies to the current selection only.
-                if self.keepRatioForNextCaptures {
-                    self.setPreSelectionPreset(.resolution(w: w, h: h))
-                } else {
-                    self.setPreSelectionPreset(.freeform)
-                }
+                self.setPreSelectionPreset(.resolution(w: w, h: h))
                 self.applyLockedAspect(nil)
                 self.applyPixelSize(w: w, h: h)
                 self.persistRatioIfNeeded()
@@ -2718,7 +2707,8 @@ class OverlayView: NSView {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: Self.preSelectionPresetKindKey) }
     }
 
-    private var activePreSelectionPreset: PreSelectionPreset {
+    var activePreSelectionPreset: PreSelectionPreset {
+        guard keepRatioForNextCaptures else { return presetSession.preset }
         switch preSelectionPresetStorageKind {
         case .freeform:
             return .freeform
@@ -2730,7 +2720,7 @@ class OverlayView: NSView {
             let h = UserDefaults.standard.integer(forKey: Self.preSelectionPresetHeightKey)
             return w > 0 && h > 0 ? .resolution(w: w, h: h) : .freeform
         case .inherited:
-            return keepRatioForNextCaptures && persistedAspect > 0 ? .ratio(persistedAspect) : .freeform
+            return persistedAspect > 0 ? .ratio(persistedAspect) : .freeform
         }
     }
 
@@ -2828,21 +2818,31 @@ class OverlayView: NSView {
         showPreSelectionResolutionPresets(from: sender)
     }
 
-    private func setPreSelectionPreset(_ preset: PreSelectionPreset) {
+    private func storePreSelectionPreset(_ preset: PreSelectionPreset) {
         switch preset {
         case .freeform:
             preSelectionPresetStorageKind = .freeform
-            lockedAspect = nil
+            persistedAspect = 0
         case .ratio(let aspect):
             preSelectionPresetStorageKind = .ratio
             UserDefaults.standard.set(Double(aspect), forKey: Self.preSelectionPresetAspectKey)
-            lockedAspect = aspect
+            persistedAspect = aspect
         case .resolution(let w, let h):
             preSelectionPresetStorageKind = .resolution
             UserDefaults.standard.set(w, forKey: Self.preSelectionPresetWidthKey)
             UserDefaults.standard.set(h, forKey: Self.preSelectionPresetHeightKey)
-            lockedAspect = nil
+            persistedAspect = 0
         }
+    }
+
+    /// Applies a preset to this capture, and to later ones while "keep" is on.
+    func setPreSelectionPreset(_ preset: PreSelectionPreset) {
+        if keepRatioForNextCaptures {
+            storePreSelectionPreset(preset)
+        } else {
+            presetSession.preset = preset
+        }
+        lockedAspect = activePreSelectionRatio
         if state == .selected {
             refreshResolutionAndToolbarLayout()
         }
@@ -2890,11 +2890,6 @@ class OverlayView: NSView {
         view.onToggleKeepRatio = { [weak self] on in
             guard let self else { return }
             self.keepRatioForNextCaptures = on
-            if on, case .ratio(let aspect) = self.activePreSelectionPreset {
-                self.persistedAspect = aspect
-            } else if !on {
-                self.persistedAspect = 0
-            }
             self.refreshResolutionAndToolbarLayout()
         }
         view.build()
@@ -10031,6 +10026,7 @@ class OverlayView: NSView {
         // A session torn down from outside (a Space change, say) must not
         // leave its HUD, frame or Escape tap behind.
         if isScrollCapturing { stopScrollCaptureMode() }
+        presetSession = PresetSession()
         state = .idle
         selectionRect = .zero
         selectionIsWindowSnap = false

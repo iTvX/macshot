@@ -270,6 +270,12 @@ class OverlayWindowController {
         }
     }
 
+    /// Shares one-shot ratio and resolution presets with the other displays
+    /// taking part in this capture.
+    func usePresetSession(_ session: OverlayView.PresetSession) {
+        overlayView?.presetSession = session
+    }
+
     /// Whether the user has started or finished a selection on this display.
     var hasSelection: Bool {
         guard let state = overlayView?.state else { return false }
