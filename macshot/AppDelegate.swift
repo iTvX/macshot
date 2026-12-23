@@ -1400,7 +1400,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
 
         var remaining = seconds
         delayTimer?.invalidate()
-        delayTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] timer in
             remaining -= 1
             if remaining <= 0 {
                 timer.invalidate()
@@ -1414,6 +1414,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
                 countdownView.needsDisplay = true
             }
         }
+        // While one of macshot's own menus is open the main loop runs in
+        // event-tracking mode, where a default-mode timer doesn't fire.
+        delayTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func removeDelayEscMonitors() {
@@ -1463,10 +1467,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // Each controller's NSPanel was created and warmed at launch / pool
         // rebuild, so WindowServer's per-window cache is already hot.
         var controllers: [OverlayWindowController] = []
+        let presetSession = OverlayView.PresetSession()
         for screen in screens {
             let controller = measureCaptureTiming("acquire pooled overlay") {
                 pooledController(for: screen)
             }
+            controller.usePresetSession(presetSession)
             controller.overlayDelegate = self
             if let trace = captureTimingTrace {
                 controller.timingMark = { label in trace.mark(label) }
@@ -2779,6 +2785,7 @@ extension AppDelegate: OverlayWindowControllerDelegate {
     }
 
     func overlayDidRequestStartRecording(_ controller: OverlayWindowController, rect: NSRect, screen: NSScreen) {
+        controller.rememberSelection()
         recordingScreenRect = rect
         recordingScreen = screen
 
@@ -2863,7 +2870,7 @@ extension AppDelegate: OverlayWindowControllerDelegate {
 
         var remaining = seconds
         delayTimer?.invalidate()
-        delayTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] timer in
             remaining -= 1
             if remaining <= 0 {
                 timer.invalidate()
@@ -2879,6 +2886,9 @@ extension AppDelegate: OverlayWindowControllerDelegate {
                 countdownView.needsDisplay = true
             }
         }
+        // Like the capture countdown: keep counting while macshot's menu is open.
+        delayTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func cancelRecordingCountdown() {
@@ -3426,6 +3436,7 @@ extension AppDelegate: OverlayWindowControllerDelegate {
     }
 
     private func handleScrollCaptureCompleted(finalImage: NSImage?) {
+        if finalImage != nil { scrollCaptureOverlayController?.rememberSelection() }
         scrollCapturePreviewPanel?.close()
         scrollCapturePreviewPanel = nil
         scrollCaptureOverlayController?.setScrollCaptureState(isActive: false)
