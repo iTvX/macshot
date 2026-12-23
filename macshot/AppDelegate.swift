@@ -1400,7 +1400,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
 
         var remaining = seconds
         delayTimer?.invalidate()
-        delayTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] timer in
             remaining -= 1
             if remaining <= 0 {
                 timer.invalidate()
@@ -1414,6 +1414,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
                 countdownView.needsDisplay = true
             }
         }
+        // While one of macshot's own menus is open the main loop runs in
+        // event-tracking mode, where a default-mode timer doesn't fire.
+        delayTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func removeDelayEscMonitors() {
@@ -2865,7 +2869,7 @@ extension AppDelegate: OverlayWindowControllerDelegate {
 
         var remaining = seconds
         delayTimer?.invalidate()
-        delayTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] timer in
             remaining -= 1
             if remaining <= 0 {
                 timer.invalidate()
@@ -2881,6 +2885,9 @@ extension AppDelegate: OverlayWindowControllerDelegate {
                 countdownView.needsDisplay = true
             }
         }
+        // Like the capture countdown: keep counting while macshot's menu is open.
+        delayTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func cancelRecordingCountdown() {
