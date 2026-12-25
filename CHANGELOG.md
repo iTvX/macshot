@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.3.15 — redesigned interface (fork, 2026-12-24)
+
+Every window has a new layout, in light and dark. No function was removed.
+
+- Menu bar: a panel replaces the long menu. Captures and recordings are large buttons with their shortcuts, the capture delay is one click, and recent captures show as thumbnails that copy when clicked. The arrow keys, Return and Escape work in it.
+- Toolbar: tools and actions sit in one row, with the current tool's colors, sizes and styles in a second row below it instead of a separate panel. The second row can be folded away. More opens a grid with names, not only icons. Drag the grip beside the selection's size to move the selection.
+- Settings: a sidebar and grouped cards replace the seven tabs. The upload page shows only the provider you chose.
+- History panel: it follows the system appearance, and pointing at a capture shows Edit, Pin, Save and Delete. The right-click menu still has everything.
+- The editor, video editor, text recognition, scroll capture, thumbnail, notification and permission windows match. In the video editor, Save is now the last button on the right.
+- Simplified Chinese: about 35 labels reworded to say 截图 the way people do.
+- Fixed: turning off any tool in Settings for the first time also hid the Color Picker.
+
 ## 4.3.14 — upstream fixes for redaction, Last Area and presets (fork, 2026-12-23)
 
 Adapted from upstream macshot 4.5.0-beta.3 and beta.4:
