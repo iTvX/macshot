@@ -41,17 +41,20 @@ from this repository.
 The current source integrates upstream **4.3.0** plus selected reliability fixes.
 Original upstream attribution is retained in Git history and the changelog.
 
-After a selection, everything lives in one CleanShot-style toolbar beside it: tools, the
-color dot and an options chip (`3 px ▾`, `20 pt ▾`), undo/redo, Beautify, Pin and OCR, a
-**More** menu for less frequent tools and actions, then Cancel, **Save** and **Copy**. The
-chip opens the current tool's options in a panel under it (remembered between captures;
-it also opens while you edit text). The size pill sits at the selection's top-left. The
-toolbar follows the system's light/dark appearance; custom palettes and enabled tools and
-actions are preserved.
+The menu bar icon opens a panel with every capture and recording command as a tile, the
+capture delay, your recent captures (click one to copy it) and the open, pin and settings
+commands. Arrow keys, Return and the listed shortcuts work in it.
+
+After a selection, one card sits beside it. The upper row holds the tools, Beautify, Pin,
+OCR, **More** for the rest, then Cancel, **Save** and **Copy**. The lower row holds the
+current tool's colors and options with undo and redo; the arrow at its end folds it away,
+which is remembered. The size pill sits at the selection's top-left, and its grip moves the
+selection. Every window follows the system's light/dark appearance; custom palettes and
+enabled tools and actions are preserved.
 
 Screenshot copying defaults to image data for compatibility with Teams, websites, and
 remote desktops. To paste screenshots as files in Finder on macOS 26 or earlier, enable
-**Settings → Capture → Enable Finder clipboard compatibility**. Leave this option off
+**Settings → Output → Enable Finder clipboard compatibility**. Leave this option off
 when the destination app has trouble reading clipboard files.
 
 ---
@@ -105,7 +108,7 @@ filtered capture cannot be produced.
 - **Resolution & aspect presets** — set an exact pixel size or lock an aspect ratio (1:1, 4:3, 16:9, 9:16, …) before or after selecting; editable width/height fields
 - **Boundary snap** — selection edges snap to strong color edges (UI lines, window borders) while dragging or resizing; hold `Option` to bypass
 - **Scroll capture** — follows your scrolling (or scrolls by itself with Auto Scroll); sticky headers, sidebars, cookie banners and translucent bars appear once, playing videos stay whole, live preview panel beside the capture region
-- **Capture delay** — 3/5/10/30 second countdown before capture, set via menu bar. Escape to cancel.
+- **Capture delay** — 3/5/10/30 second countdown before capture, set in the menu bar panel. Escape to cancel.
 - **Multi-monitor** — captures all screens simultaneously; drag a selection across screens for a stitched image
 - **Quick save** — `Cmd+Shift+S` to select and save/copy instantly without annotation. Enter key also saves/copies based on preference.
 - **Quick OCR** — `Cmd+Shift+T` to select and extract text instantly
@@ -167,7 +170,7 @@ filtered capture cannot be produced.
 - **Background removal** — Apple Vision foreground mask (macOS 14+)
 - **Pin to screen** — floating always-on-top window
 - **Floating thumbnail** — auto-dismiss preview with Copy/Save/Pin/Edit/Upload
-- **Screenshot history with editable annotations** — menu bar submenu + drop-down history panel (`Cmd+Shift+H`). Re-open any capture in the editor with live annotations preserved — edit, then press Done to save back. Drag-and-drop, Quick Look, and right-click actions
+- **Screenshot history with editable annotations** — recent captures in the menu bar panel + drop-down history panel (`Cmd+Shift+H`). Re-open any capture in the editor with live annotations preserved — edit, then press Done to save back. Drag-and-drop, Quick Look, and right-click actions
 - **QR & barcode detection** — inline Open/Copy actions
 - **Snap alignment guides** — annotations snap to midlines and edges
 - **Liquid Glass theme** (macOS 26 Tahoe) — render toolbars, popovers, and HUDs as Apple's translucent Liquid Glass material
@@ -181,14 +184,14 @@ filtered capture cannot be produced.
 
 **Global hotkeys** (configurable in Preferences)
 
-In **Settings → Shortcuts → Keyboard Shortcuts**, every action supports a primary
+In **Settings → Shortcuts**, every action supports a primary
 shortcut and an optional **Alternative**. Either combination triggers the same action,
 and each can be set or cleared independently. Existing users' shortcuts are preserved.
 New installations use the defaults below; Reset restores the shipped binding,
 including Quick Capture's alternative. See [factory settings](FACTORY_SETTINGS.md)
 for the full initial configuration and upgrade behavior.
 Duplicate assignments are rejected without replacing the previous shortcut. Press **Esc**
-to cancel recording. The menu displays the primary shortcut, or the alternative when the
+to cancel recording. The menu bar panel displays the primary shortcut, or the alternative when the
 primary is empty. Overlay / Editor shortcuts continue to use one binding per action.
 
 | Shortcut | Action |
