@@ -2,14 +2,15 @@ import Cocoa
 
 /// Geometry shared by the live overlay, the editor and the layout regression tests.
 enum ToolbarPlacement {
-    /// Space beyond image edges in the editor window: room for the bar below the image.
-    static let editorContentInsets = NSEdgeInsets(top: 16, left: 16, bottom: 76, right: 16)
+    /// Space beyond image edges in the editor window: room for the bar and one
+    /// line of options below the image.
+    static let editorContentInsets = NSEdgeInsets(top: 16, left: 16, bottom: 110, right: 16)
 
     enum Side { case below, above, inside }
 
     struct Frames {
         let bar: NSRect
-        /// The options panel; `.zero` when no panel is shown.
+        /// The options row; `.zero` when it is hidden.
         let panel: NSRect
         let side: Side
     }
@@ -17,25 +18,25 @@ enum ToolbarPlacement {
     static let margin: CGFloat = 10
     /// Clear of the selection handles' hit areas, which reach 7pt past its edges.
     static let barGap: CGFloat = 10
-    static let panelGap: CGFloat = 6
 
     /// The bar sits right-aligned with the selection's right edge — where the pointer
     /// ends after dragging a selection — below it, else above it, else inside its
-    /// bottom edge (selections that fill the screen). An open options panel hangs on the
-    /// bar's outer side, centred on `panelAnchorX` (bar coordinates).
+    /// bottom edge (selections that fill the screen). The options row is attached to the
+    /// bar's outer side, so the bar itself never moves when the row changes.
+    ///
+    /// `reservedPanel` is the height kept free for the row: a tool whose options need
+    /// more lines must not make the bar jump to the other side of the selection.
     static func place(in bounds: NSRect, around anchor: NSRect, bar: NSSize,
-                      panel: NSSize? = nil, panelAnchorX: CGFloat? = nil,
+                      panel: NSSize? = nil, reservedPanel: CGFloat = 0,
                       obstacles: [NSRect] = []) -> Frames {
         let safe = bounds.insetBy(dx: margin, dy: margin)
         let x = max(safe.minX, min(anchor.maxX - bar.width, safe.maxX - bar.width))
-        let panelBlock = panel.map { $0.height + panelGap } ?? 0
+        let panelBlock = max(panel?.height ?? 0, reservedPanel)
         func isClear(_ rect: NSRect) -> Bool { rect.isEmpty || !obstacles.contains { $0.intersects(rect) } }
         func panelFrame(for barRect: NSRect, below: Bool) -> NSRect {
             guard let panel else { return .zero }
-            let centre = barRect.minX + (panelAnchorX ?? barRect.width / 2)
-            let px = max(safe.minX, min(centre - panel.width / 2, safe.maxX - panel.width))
-            let py = below ? barRect.minY - panelGap - panel.height : barRect.maxY + panelGap
-            return NSRect(x: px, y: py, width: panel.width, height: panel.height)
+            return NSRect(x: barRect.minX, y: below ? barRect.minY - panel.height : barRect.maxY,
+                          width: barRect.width, height: panel.height)
         }
 
         let belowY = anchor.minY - barGap - bar.height
@@ -55,15 +56,11 @@ enum ToolbarPlacement {
         return Frames(bar: barRect, panel: panelFrame(for: barRect, below: false), side: .inside)
     }
 
-    /// Editor window: the bar is centred at the bottom; the panel opens above it.
-    static func placeInEditor(in bounds: NSRect, bar: NSSize, panel: NSSize? = nil,
-                              panelAnchorX: CGFloat? = nil) -> Frames {
+    /// Editor window: the bar is centred at the bottom with the options row on top of it.
+    static func placeInEditor(in bounds: NSRect, bar: NSSize, panel: NSSize? = nil) -> Frames {
         let barRect = NSRect(x: round(bounds.midX - bar.width / 2), y: 16, width: bar.width, height: bar.height)
         guard let panel else { return Frames(bar: barRect, panel: .zero, side: .inside) }
-        let safe = bounds.insetBy(dx: margin, dy: margin)
-        let centre = barRect.minX + (panelAnchorX ?? bar.width / 2)
-        let px = max(safe.minX, min(centre - panel.width / 2, safe.maxX - panel.width))
-        let panelRect = NSRect(x: round(px), y: barRect.maxY + panelGap, width: panel.width, height: panel.height)
+        let panelRect = NSRect(x: barRect.minX, y: barRect.maxY, width: barRect.width, height: panel.height)
         return Frames(bar: barRect, panel: panelRect, side: .inside)
     }
 

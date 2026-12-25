@@ -33,6 +33,9 @@ func runTests() throws {
     for slot in HotkeyManager.HotkeySlot.allCases {
         manager.register(slot: slot) { fired += 1 }
     }
+    // One of each, so that rows which only exist for saved items are there too.
+    defaults.set([["bundleIdentifier": "com.apple.finder", "displayName": "Finder"]], forKey: CaptureExclusionStore.defaultsKey)
+    defaults.set([["link": "https://example.com/a.png", "deleteURL": "https://example.com/d/a"]], forKey: "imgbbUploads")
     let controller = SettingsWindowController()
     controller.onHotkeyChanged = {
         for slot in HotkeyManager.HotkeySlot.allCases {
@@ -42,11 +45,53 @@ func runTests() throws {
     controller.showWindow()
     let window = controller.window!
     func selectTab(_ id: String) {
-        let item = window.toolbar!.items.first { $0.itemIdentifier.rawValue == id }!
-        check(app.sendAction(item.action!, to: item.target, from: item), "select \(id) tab")
+        controller.selectPage(id)
+        check(controller.currentPageID == id, "select \(id) page")
         window.contentView!.layoutSubtreeIfNeeded()
         drainEvents()
     }
+
+    // Every settings control the tabbed window had, by its action. A page that drops one
+    // would still look complete.
+    let expectedActions: Set<String> = [
+        "accentColorChanged:", "addCaptureExcludedApplication:", "autoUpdateChanged:", "betaUpdateChanged:",
+        "bgColorChanged:", "boundarySnapChanged:", "browseRecSavePath:", "browseSavePath:",
+        "browserElementSnapChanged:", "captureCursorChanged:", "checkForUpdates", "clearCommandShortcut:",
+        "clearRecSavePath:", "clearShortcut:", "clearToolShortcut:", "clipboardFormatChanged:",
+        "closeEditorAfterCopyChanged:", "copyPathAfterSaveChanged:", "copyScreenInfo", "copySoundChanged:",
+        "copyUploadURL:", "disableSelectionShadowChanged:", "doubleClickToCopyChanged:", "downscaleRetinaChanged:",
+        "exportSettingsClicked:", "filenameTemplateCommitted:", "filenameTemplateReset:", "finderClipboardChanged:",
+        "gdriveFolderChanged:", "gdriveSignInTapped:", "hideCaptureInstructionsChanged:", "hideMenuBarIconChanged:",
+        "hideRecordingHUDChanged:", "historyOrderByLastEditChanged:", "historySizeChanged:",
+        "historyUnlimitedChanged:", "iconColorChanged:", "imageFormatChanged:", "imgbbKeyChanged:",
+        "importSettingsClicked:", "languageChanged:", "launchAtLoginChanged:", "menuBarIconModeChanged:",
+        "menuBarIconPresetChanged:", "menuBarIconSymbolChanged:", "moveCaptureMenuItemDown:",
+        "moveCaptureMenuItemUp:", "ocrActionChanged:", "openGitHub", "openTranslationSettings", "qualityChanged:",
+        "quickCaptureOpenEditorChanged:", "quickModeChanged:", "recordCommandShortcut:", "recordShortcut:",
+        "recordToolShortcut:", "recordingFPSChanged:", "recordingFilenameTemplateCommitted:",
+        "recordingFilenameTemplateReset:", "recordingOnStopChanged:", "rememberToolChanged:",
+        "removeCaptureExcludedApplication:", "resetCaptureMenuOrder:", "resetCommandShortcut:", "resetShortcut:",
+        "resetToolShortcut:", "revealSettingsFileClicked:", "s3FieldChanged:", "s3PublicReadChanged:",
+        "s3TestTapped:", "saveActionChanged:", "scrollAutoScrollChanged:", "scrollFrozenDetectionChanged:",
+        "scrollMaxHeightChanged:", "scrollSpeedChanged:", "showToolShortcutsInTooltipsChanged:",
+        "snapGuidesChanged:", "themePresetChanged:", "thumbnailAutoDismissChanged:", "thumbnailChanged:",
+        "thumbnailCornerChanged:", "thumbnailLetterboxChanged:", "thumbnailScaleChanged:",
+        "thumbnailStackingChanged:", "toggleItemChanged:", "translationProviderChanged:", "uploadProviderChanged:",
+        "urlSchemeChanged:", "webcamPositionChanged:", "webcamShapeChanged:", "webcamSizeChanged:",
+    ]
+    var actions = Set<String>()
+    for id in SettingsWindowController.pageIDs {
+        selectTab(id)
+        let content = window.contentView!
+        for control in descendants(content).compactMap({ $0 as? NSControl }) {
+            if let action = control.action { actions.insert(NSStringFromSelector(action)) }
+            guard control.window != nil, !control.isHiddenOrHasHiddenAncestor else { continue }
+            let frame = control.convert(control.bounds, to: content)
+            check(frame.minX >= 0 && frame.maxX <= content.bounds.width + 0.5, "\(id): \(control) fits the window's width")
+        }
+    }
+    check(expectedActions.subtracting(actions).isEmpty,
+          "settings keep every control; missing \(expectedActions.subtracting(actions).sorted())")
     func button(_ selector: String, _ tag: Int) -> NSButton {
         descendants(window.contentView!).compactMap { $0 as? NSButton }.first {
             $0.action == NSSelectorFromString(selector) && $0.tag == tag
@@ -125,9 +170,9 @@ func runTests() throws {
     check(field(1001).stringValue == "None", "reset alternative returns to empty")
 
     click("recordShortcut:", 1001)
-    selectTab("capture")
-    check(!manager.isRecordingShortcut && !manager.registeredBindings.isEmpty, "switching tabs cancels recorder")
-    let finderCheckbox = descendants(window.contentView!).compactMap { $0 as? NSButton }.first {
+    selectTab("output")
+    check(!manager.isRecordingShortcut && !manager.registeredBindings.isEmpty, "switching pages cancels recorder")
+    let finderCheckbox = descendants(window.contentView!).compactMap { $0 as? NSSwitch }.first {
         $0.action == NSSelectorFromString("finderClipboardChanged:")
     }!
     check(finderCheckbox.state == .off, "Finder compatibility is opt in")
@@ -268,8 +313,7 @@ func runTests() throws {
     let factoryController = SettingsWindowController()
     factoryController.showWindow()
     let factoryWindow = factoryController.window!
-    let shortcutsItem = factoryWindow.toolbar!.items.first { $0.itemIdentifier.rawValue == "shortcuts" }!
-    check(app.sendAction(shortcutsItem.action!, to: shortcutsItem.target, from: shortcutsItem), "open factory shortcuts UI")
+    factoryController.selectPage("shortcuts")
     factoryWindow.contentView!.layoutSubtreeIfNeeded()
     let factoryViews = descendants(factoryWindow.contentView!)
     func factoryField(_ id: Int) -> NSTextField {

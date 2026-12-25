@@ -931,273 +931,139 @@ private final class VideoEditorView: NSView {
         path.stroke()
     }
 
+    /// One row: playback and what the export will be on the left, what to do with it on
+    /// the right, ending in Save. Buttons take the width of their label, so the export
+    /// choices keep their place in languages with longer words.
     private func drawButtons() {
         let btnH: CGFloat = 28
-        let btnY: CGFloat = 12
-        let gap: CGFloat = 8
-        let iconBtnW: CGFloat = 34
-        let labelBtnW: CGFloat = 100
+        let btnY: CGFloat = 10
+        let gap: CGFloat = 6
+        let iconBtnW: CGFloat = 32
+        let arrowW: CGFloat = 20
+        func rect(_ x: CGFloat, _ width: CGFloat) -> NSRect { NSRect(x: x, y: btnY, width: width, height: btnH) }
 
-        // Pre-compute right group width so left content knows where to stop
-        let copyArrowW: CGFloat = 20
-        let saveArrowW: CGFloat = 20
-        var rightGroupW = (labelBtnW + copyArrowW) + gap + iconBtnW + gap + (labelBtnW + saveArrowW)
+        // Right group, from the edge inwards: Save, Copy, Upload, Show in Finder.
+        var right = bounds.width - timelinePad
+        let saveW = labelButtonWidth(L("Save"))
+        right -= saveW + arrowW
+        saveBtnRect = rect(right, saveW)
+        saveArrowRect = rect(right + saveW, arrowW)
+        drawSplitButton(saveBtnRect, saveArrowRect, symbol: "square.and.arrow.down", label: L("Save"), accent: true)
+
+        let copyW = labelButtonWidth(L("Copy"))
+        right -= gap + copyW + arrowW
+        copyBtnRect = rect(right, copyW)
+        copyArrowRect = rect(right + copyW, arrowW)
+        drawSplitButton(copyBtnRect, copyArrowRect, symbol: "doc.on.doc", label: L("Copy"), accent: false)
+
         #if !OFFLINE
-        rightGroupW += gap + labelBtnW
-        #endif
-        let maxLeftX = bounds.width - timelinePad - rightGroupW - 12  // 12pt breathing room
-
-        // Left group: play, mute
-        var x: CGFloat = timelinePad
-
-        let isPlaying = isGIF ? gifIsPlaying : (player?.rate ?? 0 > 0)
-        playBtnRect = NSRect(x: x, y: btnY, width: iconBtnW, height: btnH)
-        drawIconButton(rect: playBtnRect, symbol: isPlaying ? "pause.fill" : "play.fill", accent: true)
-        x += iconBtnW + gap
-
-        muteBtnRect = NSRect(x: x, y: btnY, width: iconBtnW, height: btnH)
-        drawIconButton(rect: muteBtnRect, symbol: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", accent: false, active: isMuted)
-        x += iconBtnW + gap
-
-        // Format toggle + file info
-        if !isGIF {
-            // MP4 | GIF segmented toggle
-            let segW: CGFloat = 88
-            let segH: CGFloat = 22
-            let segY = btnY + (btnH - segH) / 2
-            formatToggleRect = NSRect(x: x + 4, y: segY, width: segW, height: segH)
-            let halfW = segW / 2
-            formatMP4Rect = NSRect(x: formatToggleRect.minX, y: segY, width: halfW, height: segH)
-            formatGIFRect = NSRect(x: formatToggleRect.minX + halfW, y: segY, width: halfW, height: segH)
-
-            // Background
-            ToolbarLayout.iconColor.withAlphaComponent(0.08).setFill()
-            NSBezierPath(roundedRect: formatToggleRect, xRadius: 5, yRadius: 5).fill()
-
-            // Selected segment highlight
-            let selRect = exportAsGIF ? formatGIFRect : formatMP4Rect
-            ToolbarLayout.accentColor.withAlphaComponent(0.6).setFill()
-            NSBezierPath(roundedRect: selRect.insetBy(dx: 1, dy: 1), xRadius: 4, yRadius: 4).fill()
-
-            // Labels
-            let selAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                .foregroundColor: ToolbarLayout.iconColor,
-            ]
-            let unselAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(0.5),
-            ]
-            let mp4Str = "MP4" as NSString
-            let gifStr = "GIF" as NSString
-            let mp4Size = mp4Str.size(withAttributes: selAttrs)
-            let gifSize = gifStr.size(withAttributes: selAttrs)
-            mp4Str.draw(at: NSPoint(x: formatMP4Rect.midX - mp4Size.width / 2, y: formatMP4Rect.midY - mp4Size.height / 2),
-                        withAttributes: exportAsGIF ? unselAttrs : selAttrs)
-            gifStr.draw(at: NSPoint(x: formatGIFRect.midX - gifSize.width / 2, y: formatGIFRect.midY - gifSize.height / 2),
-                        withAttributes: exportAsGIF ? selAttrs : unselAttrs)
-            x += segW + 12
-        }
-
-            // Dimensions dropdown button
-            dimensionsBtnRect = .zero
-            if originalWidth > 0 && x < maxLeftX {
-                let exportW = Int(CGFloat(originalWidth) * exportScale)
-                let exportH = Int(CGFloat(originalHeight) * exportScale)
-                let dimLabel: String
-                if exportScale >= 0.999 {
-                    dimLabel = "\(originalWidth)×\(originalHeight)"
-                } else {
-                    let pct = Int((exportScale * 100).rounded())
-                    dimLabel = "\(exportW)×\(exportH) (\(pct)%)"
-                }
-                let dimAttrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
-                    .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(exportScale < 0.999 ? 0.7 : 0.4),
-                ]
-                let dimStr = "  ·  \(dimLabel) ▼" as NSString
-                let dimSize = dimStr.size(withAttributes: dimAttrs)
-                let dimBtnW = dimSize.width + 8
-                if x + dimBtnW < maxLeftX {
-                    dimensionsBtnRect = NSRect(x: x, y: btnY, width: dimBtnW, height: btnH)
-                    dimStr.draw(at: NSPoint(x: x + 4, y: btnY + (btnH - dimSize.height) / 2), withAttributes: dimAttrs)
-                    x += dimBtnW
-                }
-            }
-
-            // Quality dropdown (only meaningful when exporting as MP4)
-            qualityBtnRect = .zero
-            if !exportAsGIF && x < maxLeftX {
-                let qualAttrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-                    .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(exportQuality != .high ? 0.7 : 0.4),
-                ]
-                let qualStr = "  ·  \(exportQuality.displayName) ▼" as NSString
-                let qualSize = qualStr.size(withAttributes: qualAttrs)
-                let qualBtnW = qualSize.width + 8
-                if x + qualBtnW < maxLeftX {
-                    qualityBtnRect = NSRect(x: x, y: btnY, width: qualBtnW, height: btnH)
-                    qualStr.draw(at: NSPoint(x: x + 4, y: btnY + (btnH - qualSize.height) / 2), withAttributes: qualAttrs)
-                    x += qualBtnW
-                }
-            }
-
-            // GIF frame rate dropdown (only meaningful when exporting as GIF)
-            gifFPSBtnRect = .zero
-            if exportAsGIF && x < maxLeftX {
-                let fpsAttrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
-                    .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(gifExportFPS != 15 ? 0.7 : 0.4),
-                ]
-                let fpsStr = "  ·  \(gifExportFPS) fps ▼" as NSString
-                let fpsSize = fpsStr.size(withAttributes: fpsAttrs)
-                let fpsBtnW = fpsSize.width + 8
-                if x + fpsBtnW < maxLeftX {
-                    gifFPSBtnRect = NSRect(x: x, y: btnY, width: fpsBtnW, height: btnH)
-                    fpsStr.draw(at: NSPoint(x: x + 4, y: btnY + (btnH - fpsSize.height) / 2), withAttributes: fpsAttrs)
-                    x += fpsBtnW
-                }
-            }
-
-            // "+ Effect" button — add zoom/censor/cut/speed/freeze/text at the playhead
-            addEffectBtnRect = .zero
-            if effectsBand != nil && x < maxLeftX {
-                let addAttrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-                    .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(0.7),
-                ]
-                let addStr = "  ·  + \(L("Effect")) ▼" as NSString
-                let addSize = addStr.size(withAttributes: addAttrs)
-                let addBtnW = addSize.width + 8
-                if x + addBtnW < maxLeftX {
-                    addEffectBtnRect = NSRect(x: x, y: btnY, width: addBtnW, height: btnH)
-                    addStr.draw(at: NSPoint(x: x + 4, y: btnY + (btnH - addSize.height) / 2), withAttributes: addAttrs)
-                    x += addBtnW
-                }
-            }
-
-        // Right group: save, upload, finder, copy
-        x = bounds.width - timelinePad
-        let fullCopyW = labelBtnW + copyArrowW
-        x -= fullCopyW
-        let fullCopyRect = NSRect(x: x, y: btnY, width: fullCopyW, height: btnH)
-        copyBtnRect = NSRect(x: x, y: btnY, width: labelBtnW, height: btnH)
-        copyArrowRect = NSRect(x: x + labelBtnW, y: btnY, width: copyArrowW, height: btnH)
-
-        // Draw combined background
-        ToolbarLayout.iconColor.withAlphaComponent(0.1).setFill()
-        NSBezierPath(roundedRect: fullCopyRect, xRadius: 6, yRadius: 6).fill()
-
-        do {
-            let iconSize: CGFloat = 12
-            let copyAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(0.85),
-            ]
-            let copyLabel = L("Copy") as NSString
-            let copyLabelSize = copyLabel.size(withAttributes: copyAttrs)
-            let totalCopyW = iconSize + 4 + copyLabelSize.width
-            let copyStartX = copyBtnRect.midX - totalCopyW / 2
-            if let img = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: iconSize, weight: .medium)) {
-                let tinted = NSImage(size: img.size, flipped: false) { r in
-                    img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
-                    ToolbarLayout.iconColor.withAlphaComponent(0.85).setFill()
-                    r.fill(using: .sourceAtop)
-                    return true
-                }
-                tinted.draw(in: NSRect(x: copyStartX, y: copyBtnRect.midY - img.size.height / 2, width: img.size.width, height: img.size.height))
-            }
-            copyLabel.draw(at: NSPoint(x: copyStartX + iconSize + 4, y: copyBtnRect.midY - copyLabelSize.height / 2), withAttributes: copyAttrs)
-        }
-
-        // Separator line
-        ToolbarLayout.iconColor.withAlphaComponent(0.2).setStroke()
-        let copySep = NSBezierPath()
-        copySep.move(to: NSPoint(x: copyArrowRect.minX, y: copyArrowRect.minY + 4))
-        copySep.line(to: NSPoint(x: copyArrowRect.minX, y: copyArrowRect.maxY - 4))
-        copySep.lineWidth = 1
-        copySep.stroke()
-
-        // Chevron
-        if let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 8, weight: .semibold)) {
-            let tinted = NSImage(size: chevron.size, flipped: false) { r in
-                chevron.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
-                ToolbarLayout.iconColor.withAlphaComponent(0.6).setFill()
-                r.fill(using: .sourceAtop)
-                return true
-            }
-            tinted.draw(in: NSRect(x: copyArrowRect.midX - chevron.size.width / 2, y: copyArrowRect.midY - chevron.size.height / 2,
-                                    width: chevron.size.width, height: chevron.size.height))
-        }
-
-        x -= gap + iconBtnW
-        finderBtnRect = NSRect(x: x, y: btnY, width: iconBtnW, height: btnH)
-        drawIconButton(rect: finderBtnRect, symbol: "folder", accent: false, dimmed: savedURL == nil)
-        #if !OFFLINE
-        x -= gap + labelBtnW
         let uploadProvider = UserDefaults.standard.string(forKey: "uploadProvider") ?? "imgbb"
         let canUpload = (uploadProvider == "gdrive" && GoogleDriveUploader.shared.isSignedIn) || (uploadProvider == "s3" && S3Uploader.shared.isConfigured)
-        uploadBtnRect = NSRect(x: x, y: btnY, width: labelBtnW, height: btnH)
-        drawLabelButton(rect: uploadBtnRect, symbol: "icloud.and.arrow.up", label: L("Upload"), dimmed: !canUpload)
+        let uploadW = labelButtonWidth(L("Upload"))
+        right -= gap + uploadW
+        uploadBtnRect = rect(right, uploadW)
+        drawPlate(uploadBtnRect, dimmed: !canUpload)
+        drawLabel(symbol: "icloud.and.arrow.up", L("Upload"), in: uploadBtnRect,
+                  color: ToolbarLayout.iconColor.withAlphaComponent(canUpload ? 0.9 : 0.3))
         #endif
-        let arrowW: CGFloat = 20
-        x -= gap + labelBtnW + arrowW
-        let fullSaveW = labelBtnW + arrowW
-        let fullSaveRect = NSRect(x: x, y: btnY, width: fullSaveW, height: btnH)
-        saveBtnRect = NSRect(x: x, y: btnY, width: labelBtnW, height: btnH)
-        saveArrowRect = NSRect(x: x + labelBtnW, y: btnY, width: arrowW, height: btnH)
+        right -= gap + iconBtnW
+        finderBtnRect = rect(right, iconBtnW)
+        drawIconButton(rect: finderBtnRect, symbol: "folder", dimmed: savedURL == nil)
+        let maxLeftX = right - 12
 
-        // Draw combined background
-        ToolbarLayout.iconColor.withAlphaComponent(0.1).setFill()
-        NSBezierPath(roundedRect: fullSaveRect, xRadius: 6, yRadius: 6).fill()
+        // Left group: playback, format, then the choices that depend on it.
+        var x = timelinePad
+        let isPlaying = isGIF ? gifIsPlaying : (player?.rate ?? 0 > 0)
+        playBtnRect = rect(x, iconBtnW)
+        drawIconButton(rect: playBtnRect, symbol: isPlaying ? "pause.fill" : "play.fill")
+        x += iconBtnW + gap
+        muteBtnRect = rect(x, iconBtnW)
+        drawIconButton(rect: muteBtnRect, symbol: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", active: isMuted)
+        x += iconBtnW + gap * 2
 
-        // Draw save icon + label
-        do {
-            let iconSize: CGFloat = 12
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(0.85),
-            ]
-            let saveLabel = L("Save") as NSString
-            let labelSize = saveLabel.size(withAttributes: attrs)
-            let totalW = iconSize + 4 + labelSize.width
-            let startX = saveBtnRect.midX - totalW / 2
-            if let img = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: iconSize, weight: .medium)) {
-                let tinted = NSImage(size: img.size, flipped: false) { r in
-                    img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
-                    ToolbarLayout.iconColor.withAlphaComponent(0.85).setFill()
-                    r.fill(using: .sourceAtop)
-                    return true
-                }
-                tinted.draw(in: NSRect(x: startX, y: saveBtnRect.midY - img.size.height / 2, width: img.size.width, height: img.size.height))
+        if !isGIF {
+            let half: CGFloat = 42
+            formatToggleRect = rect(x, half * 2)
+            formatMP4Rect = rect(x, half)
+            formatGIFRect = rect(x + half, half)
+            drawPlate(formatToggleRect)
+            ToolbarLayout.accentColor.setFill()
+            NSBezierPath(roundedRect: (exportAsGIF ? formatGIFRect : formatMP4Rect).insetBy(dx: 2, dy: 2), xRadius: 5, yRadius: 5).fill()
+            for (title, area, selected) in [("MP4", formatMP4Rect, !exportAsGIF), ("GIF", formatGIFRect, exportAsGIF)] {
+                drawLabel(title, in: area, color: selected ? Theme.foreground(on: ToolbarLayout.accentColor)
+                                                           : ToolbarLayout.iconColor.withAlphaComponent(0.6))
             }
-            saveLabel.draw(at: NSPoint(x: startX + iconSize + 4, y: saveBtnRect.midY - labelSize.height / 2), withAttributes: attrs)
+            x += half * 2 + gap
         }
 
-        // Draw separator line
-        ToolbarLayout.iconColor.withAlphaComponent(0.2).setStroke()
-        let sep = NSBezierPath()
-        sep.move(to: NSPoint(x: saveArrowRect.minX, y: saveArrowRect.minY + 4))
-        sep.line(to: NSPoint(x: saveArrowRect.minX, y: saveArrowRect.maxY - 4))
-        sep.lineWidth = 1
-        sep.stroke()
-
-        // Draw chevron in arrow portion
-        if let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 8, weight: .semibold)) {
-            let tinted = NSImage(size: chevron.size, flipped: false) { r in
-                chevron.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
-                ToolbarLayout.iconColor.withAlphaComponent(0.6).setFill()
-                r.fill(using: .sourceAtop)
-                return true
-            }
-            tinted.draw(in: NSRect(x: saveArrowRect.midX - chevron.size.width / 2, y: saveArrowRect.midY - chevron.size.height / 2,
-                                    width: chevron.size.width, height: chevron.size.height))
+        /// A pop-up choice; left out when the window is too narrow for it.
+        func choice(_ label: String, symbol: String? = nil) -> NSRect {
+            let width = ceil((label as NSString).size(withAttributes: [.font: Self.controlFont]).width)
+                + (symbol == nil ? 0 : 17) + 10 + 18
+            guard x + width <= maxLeftX else { return .zero }
+            let area = rect(x, width)
+            drawPlate(area)
+            drawLabel(symbol: symbol, label, in: NSRect(x: area.minX + 2, y: area.minY, width: area.width - 18, height: area.height),
+                      color: ToolbarLayout.iconColor.withAlphaComponent(0.9))
+            BarControl.chevron(in: NSRect(x: area.maxX - 17, y: area.minY, width: 10, height: area.height),
+                               color: ToolbarLayout.iconColor.withAlphaComponent(0.55))
+            x += width + gap
+            return area
         }
+
+        dimensionsBtnRect = .zero
+        if originalWidth > 0 {
+            var label = "\(Int(CGFloat(originalWidth) * exportScale))×\(Int(CGFloat(originalHeight) * exportScale))"
+            if exportScale < 0.999 { label += " (\(Int((exportScale * 100).rounded()))%)" }
+            dimensionsBtnRect = choice(label)
+        }
+        // Quality applies to MP4 exports, the frame rate to GIFs.
+        qualityBtnRect = exportAsGIF ? .zero : choice(exportQuality.displayName)
+        gifFPSBtnRect = exportAsGIF ? choice("\(gifExportFPS) fps") : .zero
+        // Zoom, censor, cut, speed, freeze or text at the playhead.
+        addEffectBtnRect = effectsBand == nil ? .zero : choice(L("Effect"), symbol: "plus")
+
         updateToolbarControls()
+    }
+
+    private static let controlFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+
+    private func labelButtonWidth(_ title: String) -> CGFloat {
+        ceil((title as NSString).size(withAttributes: [.font: Self.controlFont]).width) + 19 + 22
+    }
+
+    private func drawPlate(_ rect: NSRect, dimmed: Bool = false) {
+        ToolbarLayout.iconColor.withAlphaComponent(dimmed ? 0.04 : 0.09).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: Theme.Radius.control, yRadius: Theme.Radius.control).fill()
+    }
+
+    private func drawLabel(symbol: String? = nil, _ title: String, in rect: NSRect, color: NSColor) {
+        let attributes: [NSAttributedString.Key: Any] = [.font: Self.controlFont, .foregroundColor: color]
+        let size = (title as NSString).size(withAttributes: attributes)
+        let glyphW: CGFloat = symbol == nil ? 0 : 19
+        let left = (rect.midX - (glyphW + size.width) / 2).rounded()
+        if let symbol {
+            Theme.symbol(symbol, size: 12, weight: .medium, color: color)?
+                .drawCentered(in: NSRect(x: left, y: rect.minY, width: 14, height: rect.height))
+        }
+        (title as NSString).draw(at: NSPoint(x: left + glyphW, y: (rect.midY - size.height / 2).rounded()), withAttributes: attributes)
+    }
+
+    /// A button with a menu of alternatives behind its arrow.
+    private func drawSplitButton(_ main: NSRect, _ arrow: NSRect, symbol: String, label: String, accent: Bool) {
+        let whole = main.union(arrow)
+        var content = ToolbarLayout.iconColor.withAlphaComponent(0.9)
+        if accent {
+            content = Theme.foreground(on: ToolbarLayout.accentColor)
+            ToolbarLayout.accentColor.setFill()
+            NSBezierPath(roundedRect: whole, xRadius: Theme.Radius.control, yRadius: Theme.Radius.control).fill()
+        } else {
+            drawPlate(whole)
+        }
+        drawLabel(symbol: symbol, label, in: main, color: content)
+        content.withAlphaComponent(0.25).setFill()
+        NSRect(x: arrow.minX, y: arrow.minY + 6, width: 1, height: arrow.height - 12).fill()
+        BarControl.chevron(in: arrow, color: content.withAlphaComponent(0.75))
     }
 
     /// Keep the existing visual design while giving each control native hit
@@ -1280,57 +1146,15 @@ private final class VideoEditorView: NSView {
         }
     }
 
-    private func drawIconButton(rect: NSRect, symbol: String, accent: Bool, active: Bool = false, dimmed: Bool = false) {
-        let bg = accent ? ToolbarLayout.accentColor : (active ? ToolbarLayout.accentColor.withAlphaComponent(0.4) : ToolbarLayout.iconColor.withAlphaComponent(dimmed ? 0.04 : 0.1))
-        bg.setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
-
-        let alpha: CGFloat = dimmed ? 0.25 : 1.0
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 13, weight: .medium)) {
-            // Tint opaquely, then fade: a translucent .sourceAtop fill only blends
-            // over the black glyph, leaving dimmed icons dark in either appearance.
-            let tinted = NSImage(size: img.size, flipped: false) { r in
-                img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
-                ToolbarLayout.iconColor.setFill()
-                r.fill(using: .sourceAtop)
-                return true
-            }
-            let imgRect = NSRect(x: rect.midX - img.size.width / 2, y: rect.midY - img.size.height / 2,
-                                  width: img.size.width, height: img.size.height)
-            tinted.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: alpha)
+    private func drawIconButton(rect: NSRect, symbol: String, active: Bool = false, dimmed: Bool = false) {
+        if active {
+            ToolbarLayout.accentColor.withAlphaComponent(0.2).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: Theme.Radius.control, yRadius: Theme.Radius.control).fill()
+        } else {
+            drawPlate(rect, dimmed: dimmed)
         }
-    }
-
-    private func drawLabelButton(rect: NSRect, symbol: String, label: String, dimmed: Bool = false) {
-        let bg = ToolbarLayout.iconColor.withAlphaComponent(dimmed ? 0.04 : 0.1)
-        bg.setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
-
-        let alpha: CGFloat = dimmed ? 0.25 : 0.85
-        let iconSize: CGFloat = 12
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(alpha),
-        ]
-        let str = label as NSString
-        let textSize = str.size(withAttributes: attrs)
-        let iconGap: CGFloat = 8
-        let totalW = iconSize + iconGap + textSize.width
-        let startX = rect.midX - totalW / 2
-
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: iconSize, weight: .medium)) {
-            let tinted = NSImage(size: img.size, flipped: false) { r in
-                img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
-                ToolbarLayout.iconColor.setFill()
-                r.fill(using: .sourceAtop)
-                return true
-            }
-            tinted.draw(in: NSRect(x: startX, y: rect.midY - img.size.height / 2, width: img.size.width, height: img.size.height),
-                        from: .zero, operation: .sourceOver, fraction: alpha)
-        }
-        str.draw(at: NSPoint(x: startX + iconSize + iconGap, y: rect.midY - textSize.height / 2), withAttributes: attrs)
+        let color = active ? ToolbarLayout.accentColor : ToolbarLayout.iconColor.withAlphaComponent(dimmed ? 0.3 : 0.9)
+        Theme.symbol(symbol, size: 13, weight: .medium, color: color)?.drawCentered(in: rect)
     }
 
     /// Time labels sit ABOVE the trim bar (AppKit y=up), so the status

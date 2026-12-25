@@ -1,10 +1,10 @@
 import Cocoa
 
 /// The selection resolution control shown over a capture/recording selection:
-///   [ W field ] × [ H field ]  [▾ presets]
+///   [grip] [ W field ] × [ H field ]  [▾ presets]
 /// Two real, separately-editable number fields with a non-editable "×" between
 /// them (so the separator can't be deleted), plus a presets dropdown button for
-/// aspect ratios and common resolutions. Replaces the old drawn "W × H" badge.
+/// aspect ratios and common resolutions. The grip moves the selection.
 final class ResolutionBoxView: ToolbarSurfaceView, NSTextFieldDelegate {
 
     enum EditedDimension {
@@ -25,12 +25,16 @@ final class ResolutionBoxView: ToolbarSurfaceView, NSTextFieldDelegate {
     private let heightField = ResolutionNumberField()
     private let timesLabel = CenteredGlyphView(glyph: "\u{00D7}")
     private let presetsButton = NSButton()
+    /// Drags the selection. The overlay supplies its tracking loop as `onMouseDown`.
+    let moveButton = ToolbarButtonView(action: .moveSelection, sfSymbol: "arrow.up.and.down.and.arrow.left.and.right",
+                                       tooltip: L("Move Selection"))
 
     private let fieldW: CGFloat = 56
     private let fieldH: CGFloat = 22
     private let gap: CGFloat = 4
     private let pad: CGFloat = 6
-    private let btnW: CGFloat = 30
+    private let btnW: CGFloat = 28
+    private let gripW: CGFloat = 26
     private var suppressNextEndEditingCommit = false
 
     init() {
@@ -54,6 +58,9 @@ final class ResolutionBoxView: ToolbarSurfaceView, NSTextFieldDelegate {
         presetsButton.toolTip = L("Aspect ratio & resolution presets")
         addSubview(presetsButton)
 
+        moveButton.glyphSize = 12
+        addSubview(moveButton)
+
         layoutPieces()
     }
 
@@ -68,6 +75,7 @@ final class ResolutionBoxView: ToolbarSurfaceView, NSTextFieldDelegate {
             }
             timesLabel.color = ToolbarLayout.iconColor.withAlphaComponent(0.55)
             presetsButton.contentTintColor = ToolbarLayout.iconColor
+            moveButton.tintColor = ToolbarLayout.iconColor
         }
     }
 
@@ -105,7 +113,7 @@ final class ResolutionBoxView: ToolbarSurfaceView, NSTextFieldDelegate {
 
     /// Natural size of the control.
     var preferredSize: NSSize {
-        NSSize(width: pad + fieldW + gap + timesWidth + gap + fieldW + gap + btnW + pad,
+        NSSize(width: pad + gripW + gap + fieldW + gap + timesWidth + gap + fieldW + gap + btnW + pad,
                height: fieldH + pad * 2)
     }
 
@@ -113,6 +121,8 @@ final class ResolutionBoxView: ToolbarSurfaceView, NSTextFieldDelegate {
         let h = fieldH + pad * 2
         var x = pad
         let y = pad
+        moveButton.frame = NSRect(x: x, y: y - 1, width: gripW, height: fieldH + 2)
+        x += gripW + gap
         widthField.frame = NSRect(x: x, y: y, width: fieldW, height: fieldH)
         x += fieldW + gap
         // Vertically center the "×" against the fields' text. A label is

@@ -447,9 +447,9 @@ class OverlayView: NSView {
     }
     private var toolbarView: ToolbarStripView?
     private var toolOptionsRowView: ToolOptionsRowView?
-    static let toolOptionsOpenKey = "toolOptionsPanelOpen"
+    static let toolOptionsOpenKey = "toolOptionsRowShown"
     /// The options panel was opened from the chip; remembered across captures.
-    private var toolOptionsOpen: Bool = UserDefaults.standard.bool(forKey: OverlayView.toolOptionsOpenKey) {
+    private var toolOptionsOpen: Bool = UserDefaults.standard.object(forKey: OverlayView.toolOptionsOpenKey) as? Bool ?? true {
         didSet { UserDefaults.standard.set(toolOptionsOpen, forKey: OverlayView.toolOptionsOpenKey) }
     }
     /// The chip closed the panel that opened for the current text edit.
@@ -2552,6 +2552,11 @@ class OverlayView: NSView {
                 self.updateResolutionBox()
             }
             box.onPresets = { [weak self] anchor in self?.showResolutionPresets(from: anchor) }
+            // Press-and-drag runs a synchronous tracking loop.
+            box.moveButton.onMouseDown = { [weak self] _ in self?.handleToolbarAction(.moveSelection) }
+            box.moveButton.onHover = { [weak self, weak box] action, hovered in
+                self?.handleToolbarButtonHover(action, hovered: hovered, button: box?.moveButton)
+            }
             resolutionBox = box
         }
         let frame = resolutionBoxFrame(size: box.preferredSize)
@@ -3372,18 +3377,12 @@ class OverlayView: NSView {
         }
     }
 
-    /// Whether the options panel has content to build (tool options or Beautify).
-    var toolHasOptionsRow: Bool {
-        currentToolHasOptions || showBeautifyInOptionsRow
-    }
-
-    /// The panel shows Beautify while that is being set up; otherwise the current tool's
-    /// options when the chip is open, and while text is being edited (✓ / ✕ live there).
+    /// The options row under the bar: colour, the current tool's options, undo and redo.
+    /// Shown unless the user hid it; also while Beautify is being set up and while text
+    /// is being edited (✓ / ✕ live there).
     var optionsPanelVisible: Bool {
         guard showToolbars, state == .selected, !isScrollCapturing, !isRecording else { return false }
-        if showBeautifyInOptionsRow { return true }
-        guard currentToolHasOptions else { return false }
-        return toolOptionsOpen || (textEditor.isEditing && !textEditingPanelDismissed)
+        return showBeautifyInOptionsRow || toolOptionsOpen || (textEditor.isEditing && !textEditingPanelDismissed)
     }
 
     /// Short value for the options chip ("3 px", "20 pt"); empty shows the options glyph.
@@ -3411,7 +3410,7 @@ class OverlayView: NSView {
         }
     }
 
-    /// Refresh the options chip after a value it summarises changed.
+    /// Refresh the options chip (shown while the row is hidden) after a value it summarises changed.
     func refreshToolOptionsChip() {
         guard showToolbars, let bar = toolbarView,
               let index = toolbarButtons.firstIndex(where: { if case .toolOptions = $0.action { return true }; return false })
@@ -5108,12 +5107,9 @@ class OverlayView: NSView {
 
         if !textEditor.isEditing { textEditingPanelDismissed = false }
         let mode: ToolbarBarMode = isRecording ? .recording : (isEditorMode ? .editor : .overlay)
-        let toolOptions: (title: String, isOpen: Bool)? = currentToolHasOptions
-            ? (title: toolOptionsSummary(), isOpen: optionsPanelVisible && !showBeautifyInOptionsRow)
-            : nil
         toolbarButtons = ToolbarLayout.barButtons(
             mode: mode, selectedTool: currentTool, selectedColor: currentColor,
-            toolOptions: toolOptions,
+            optionsRowShown: optionsPanelVisible, toolOptions: currentToolHasOptions ? toolOptionsSummary() : nil,
             beautifyEnabled: beautifyEnabled, beautifyOptionsShown: showBeautifyInOptionsRow,
             translateEnabled: translateEnabled, effectsActive: effectsActive)
 
@@ -5126,22 +5122,19 @@ class OverlayView: NSView {
                 self?.handleToolbarButtonRightClick(action, anchorView: view)
             }
             bar.onHover = { [weak self] action, hovered in
-                self?.handleToolbarButtonHover(action, hovered: hovered, strip: self?.toolbarView)
+                self?.handleToolbarButtonHover(action, hovered: hovered, button: self?.toolbarButton(for: action))
+            }
+            bar.shortcutText = { [weak self] in
+                self?.tooltipShortcutDisplayEnabled == true ? ToolShortcutManager.tooltipShortcut(for: $0) : nil
             }
             parent.addSubview(bar)
             toolbarView = bar
         }
         // Reuses the button views while the set of buttons is unchanged
         toolbarView?.updateState(from: toolbarButtons)
-        // Move button needs onMouseDown for press-and-drag (synchronous tracking loop)
-        for bv in toolbarView?.buttonViews ?? [] {
-            if case .moveSelection = bv.action, bv.onMouseDown == nil {
-                bv.onMouseDown = { [weak self] _ in self?.handleToolbarAction(.moveSelection) }
-            }
-        }
 
-        // Rebuild options panel content
-        if toolHasOptionsRow {
+        // Rebuild the options row's content
+        if optionsPanelVisible {
             let row = ensureToolOptionsRowView()
             // Don't overwrite annotation-specific options when editing a selected annotation
             if let ann = selectedAnnotation, row.editingAnnotation === ann {
@@ -5224,16 +5217,13 @@ class OverlayView: NSView {
         let available = isEditorMode ? (chromeParentView?.bounds ?? bounds) : bounds
         let usableWidth = available.width - ToolbarPlacement.margin * 2
         bar.maximumWidth = max(220, usableWidth)
-        toolOptionsRowView?.setMaximumWidth(max(240, usableWidth))
+        // One steady width for bar and row, so nothing moves when the tool changes.
+        bar.minimumWidth = panelVisible ? min(Self.optionsCardWidth, max(220, usableWidth)) : 0
+        if panelVisible { toolOptionsRowView?.setMaximumWidth(bar.frame.width) }
         let panelSize = panelVisible ? toolOptionsRowView?.frame.size : nil
-        // The panel hangs from the control that opened it.
-        let panelAnchorX = showBeautifyInOptionsRow
-            ? bar.midX(of: { if case .beautify = $0 { return true }; return false })
-            : bar.midX(of: { if case .toolOptions = $0 { return true }; return false })
         let frames: ToolbarPlacement.Frames
         if isEditorMode {
-            frames = ToolbarPlacement.placeInEditor(
-                in: available, bar: bar.frame.size, panel: panelSize, panelAnchorX: panelAnchorX)
+            frames = ToolbarPlacement.placeInEditor(in: available, bar: bar.frame.size, panel: panelSize)
             // Pin to the window edges so live resizes keep the chrome in place;
             // the editor window controller re-fits widths when the resize lands.
             bar.autoresizingMask = [.minXMargin, .maxXMargin, .maxYMargin]
@@ -5242,13 +5232,19 @@ class OverlayView: NSView {
             let obstacles = screenTopObstructionRects().map { $0.insetBy(dx: -4, dy: -2) }
             frames = ToolbarPlacement.place(
                 in: available, around: anchorRect, bar: bar.frame.size,
-                panel: panelSize, panelAnchorX: panelAnchorX, obstacles: obstacles)
+                panel: panelSize, reservedPanel: panelVisible ? ToolOptionsRowView.rowHeight * 2 : 0, obstacles: obstacles)
         }
         bar.frame = frames.bar
         if panelVisible { toolOptionsRowView?.frame = frames.panel }
+        let rowIsBelow = frames.panel.minY < frames.bar.minY
+        bar.join(panelVisible ? (rowIsBelow ? .bottom : .top) : .none, extent: frames.panel.height)
+        toolOptionsRowView?.join(rowIsBelow ? .top : .bottom)
         toolbarRect = frames.bar
         optionsRowRect = panelVisible ? frames.panel : .zero
     }
+
+    /// Width of the bar and options row together: room for most tools' options on one line.
+    static let optionsCardWidth: CGFloat = 680
 
     /// Dismiss the resolution box. It is recreated on demand by
     /// updateResolutionBox(), so it's fully disposed (not just hidden) on
@@ -7385,23 +7381,22 @@ class OverlayView: NSView {
 
     // MARK: - Toolbar Actions
 
-    /// Handle right-click on a toolbar button (context menus, popovers).
-    private func handleToolbarButtonHover(_ action: ToolbarButtonAction, hovered: Bool, strip: ToolbarStripView?) {
+    /// The bar's button for `action`.
+    private func toolbarButton(for action: ToolbarButtonAction) -> ToolbarButtonView? {
+        if case .more = action { return toolbarView?.overflowButton }
+        return toolbarView?.buttonViews.first { bv in
+            if case .tool(let t1) = bv.action, case .tool(let t2) = action { return t1 == t2 }
+            // For non-tool actions, compare string representation
+            return "\(bv.action)" == "\(action)"
+        }
+    }
+
+    /// Show or clear the tooltip of a bar, options row or size pill button.
+    func handleToolbarButtonHover(_ action: ToolbarButtonAction, hovered: Bool, button: ToolbarButtonView?) {
         if isToolbarMoveDragActive { return }
         if hovered {
-            let btn: ToolbarButtonView?
-            if case .more = action {
-                btn = strip?.overflowButton
-            } else {
-                btn = strip?.buttonViews.first { bv in
-                    // Compare by identity — find the button that triggered the hover
-                    if case .tool(let t1) = bv.action, case .tool(let t2) = action { return t1 == t2 }
-                    // For non-tool actions, compare string representation
-                    return "\(bv.action)" == "\(action)"
-                }
-            }
-            hoveredTooltip = toolbarTooltipText(for: action, base: btn?.tooltipText)
-            hoveredTooltipButtonView = btn
+            hoveredTooltip = toolbarTooltipText(for: action, base: button?.tooltipText)
+            hoveredTooltipButtonView = button
         } else {
             hoveredTooltip = nil
             hoveredTooltipButtonView = nil
@@ -7429,6 +7424,9 @@ class OverlayView: NSView {
         toolbarView?.clearInteractionState(
             suppressHoverUntilMouseMoved: suppressUntilMouseMoved,
             clearPressed: clearPressed)
+        resolutionBox?.moveButton.clearInteractionState(
+            suppressHoverUntilMouseMoved: suppressUntilMouseMoved,
+            clearPressed: clearPressed)
         needsDisplay = true
     }
 
@@ -7438,12 +7436,7 @@ class OverlayView: NSView {
         needsDisplay = true
     }
 
-    private func moveSelectionButtonView() -> ToolbarButtonView? {
-        toolbarView?.buttonViews.first {
-            if case .moveSelection = $0.action { return true }
-            return false
-        }
-    }
+    private func moveSelectionButtonView() -> ToolbarButtonView? { resolutionBox?.moveButton }
 
     private func eventMatchesToolShortcut(_ event: NSEvent, action: ToolShortcutManager.Action) -> Bool {
         let modifiers = KeyboardShortcutMatcher.modifiers(in: event)
@@ -7549,17 +7542,23 @@ class OverlayView: NSView {
         toolbarView?.suppressesHover = suppressed
     }
 
-    /// Tooltips sit on the bar's side away from the options panel, flipping at screen edges.
-    private func toolbarTooltipY(bar: NSRect, panel: NSRect, height: CGFloat, limits: NSRect) -> CGFloat {
-        let panelAbove = !panel.isEmpty && panel.minY >= bar.maxY
-        let panelBelow = !panel.isEmpty && !panelAbove
-        let aboveBar = bar.maxY + 4
-        let belowBar = bar.minY - height - 4
-        if panelAbove {
-            return belowBar >= limits.minY + 2 ? belowBar : panel.maxY + 4
+    /// Tooltips of the bar sit on the side away from the options row, those of the row on
+    /// its outer side, and the size pill's above it; all flip at screen edges.
+    private func toolbarTooltipY(for button: NSView, bar: NSRect, panel: NSRect, height: CGFloat, limits: NSRect) -> CGFloat {
+        func above(_ rect: NSRect) -> CGFloat { rect.maxY + 5 }
+        func below(_ rect: NSRect) -> CGFloat { rect.minY - height - 5 }
+        func fits(_ y: CGFloat) -> Bool { y >= limits.minY + 2 && y + height <= limits.maxY - 2 }
+        func first(_ choices: [CGFloat]) -> CGFloat { choices.first(where: fits) ?? choices[0] }
+
+        if let resolutionBox, button.isDescendant(of: resolutionBox) {
+            return first([above(resolutionBoxRect), below(resolutionBoxRect)])
         }
-        if aboveBar + height <= limits.maxY - 2 { return aboveBar }
-        return panelBelow ? panel.minY - height - 4 : belowBar
+        let card = panel.isEmpty ? bar : bar.union(panel)
+        let rowIsAbove = !panel.isEmpty && panel.minY >= bar.maxY
+        if let row = toolOptionsRowView, button.isDescendant(of: row) {
+            return first(rowIsAbove ? [above(card), below(card)] : [below(card), above(card)])
+        }
+        return first(rowIsAbove ? [below(card), above(card)] : [above(card), below(card)])
     }
 
     private func drawHoveredTooltip() {
@@ -7579,9 +7578,9 @@ class OverlayView: NSView {
         ]
         let str = tooltip as NSString
         let textSize = str.size(withAttributes: attrs)
-        let pad: CGFloat = 6
-        let tipW = textSize.width + pad * 2
-        let tipH = textSize.height + pad
+        let pad: CGFloat = 8
+        let tipW = ceil(textSize.width) + pad * 2
+        let tipH = ceil(textSize.height) + pad
 
         // Convert the button's rect to OverlayView coordinates. The button may
         // live in a separate glass chrome panel (different window), so go through
@@ -7596,7 +7595,7 @@ class OverlayView: NSView {
         } else {
             btnFrame = btn.convert(btn.bounds, to: self)
         }
-        let tipY = toolbarTooltipY(bar: toolbarRect, panel: optionsRowRect, height: tipH, limits: bounds)
+        let tipY = toolbarTooltipY(for: btn, bar: toolbarRect, panel: optionsRowRect, height: tipH, limits: bounds)
         let tipRect = NSRect(x: btnFrame.midX - tipW / 2, y: tipY, width: tipW, height: tipH)
 
         // Clamp to bounds
@@ -7605,8 +7604,7 @@ class OverlayView: NSView {
             y: max(bounds.minY + 2, min(tipRect.minY, bounds.maxY - tipH - 2)),
             width: tipW, height: tipH)
 
-        ToolbarLayout.bgColor.setFill()
-        NSBezierPath(roundedRect: clamped, xRadius: 4, yRadius: 4).fill()
+        TooltipBackgroundView.drawPlate(in: clamped)
         str.draw(at: NSPoint(x: clamped.minX + pad, y: clamped.minY + pad / 2), withAttributes: attrs)
     }
 
@@ -7633,15 +7631,15 @@ class OverlayView: NSView {
         ]
         let str = tooltip as NSString
         let textSize = str.size(withAttributes: attrs)
-        let pad: CGFloat = 6
-        let tipW = textSize.width + pad * 2
-        let tipH = textSize.height + pad
+        let pad: CGFloat = 8
+        let tipW = ceil(textSize.width) + pad * 2
+        let tipH = ceil(textSize.height) + pad
 
         let btnFrame = btn.convert(btn.bounds, to: parent)
         // Live frames: the editor chrome follows window resizes via autoresizing masks.
         let barFrame = toolbarView?.frame ?? btnFrame
         let panelFrame = toolOptionsRowView?.isHidden == false ? (toolOptionsRowView?.frame ?? .zero) : .zero
-        let tipY = toolbarTooltipY(bar: barFrame, panel: panelFrame, height: tipH, limits: parent.bounds)
+        let tipY = toolbarTooltipY(for: btn, bar: barFrame, panel: panelFrame, height: tipH, limits: parent.bounds)
         let tipRect = NSRect(x: btnFrame.midX - tipW / 2, y: tipY, width: tipW, height: tipH)
 
         let clamped = NSRect(
@@ -7977,8 +7975,15 @@ class OverlayView: NSView {
         updateWebcamSetupPreview()
     }
 
-    /// Update the color swatch on the main toolbar's color button without a full rebuild.
+    /// Choose the drawing colour from the options row.
+    func pickDrawColor(_ color: NSColor) {
+        colorPickerTarget = .drawColor
+        applyPickedColor(color)
+    }
+
+    /// Update the colour swatches without a full rebuild.
     private func updateToolbarColorSwatch() {
+        toolOptionsRowView?.updateSwatchColors()
         if let idx = toolbarButtons.firstIndex(where: { if case .color = $0.action { return true } else { return false } }) {
             toolbarButtons[idx].bgColor = currentColor
             toolbarView?.updateState(from: toolbarButtons)
@@ -8018,11 +8023,10 @@ class OverlayView: NSView {
             autoAdjustSelection()
         case .moveSelection:
             guard let win = window else { break }
+            // A size being typed is committed first, or the pill would stay behind.
+            if resolutionBox?.isActivelyEditing == true { win.makeFirstResponder(self) }
             isToolbarMoveDragActive = true
-            var moveButton = toolbarView?.buttonViews.first {
-                if case .moveSelection = $0.action { return true }
-                return false
-            }
+            let moveButton = moveSelectionButtonView()
             setToolbarHoverSuppressed(true)
             clearToolbarHoverState(suppressUntilMouseMoved: true, clearPressed: false)
             // Moving breaks window snap — revert to normal beautify mode
@@ -8032,10 +8036,6 @@ class OverlayView: NSView {
                 snappedWindowImage = nil
                 rebuildToolbarLayout()
                 setToolbarHoverSuppressed(true)
-                moveButton = toolbarView?.buttonViews.first {
-                    if case .moveSelection = $0.action { return true }
-                    return false
-                }
             }
             moveButton?.isPressed = true
             moveButton?.needsDisplay = true
@@ -8156,12 +8156,12 @@ class OverlayView: NSView {
             needsDisplay = true
         case .toolOptions:
             if showBeautifyInOptionsRow {
-                // The chip switches the panel from Beautify back to the tool.
+                // Leaves Beautify's settings for the tool's options.
                 showBeautifyInOptionsRow = false
                 toolOptionsOpen = true
             } else if optionsPanelVisible {
                 toolOptionsOpen = false
-                // Also closes the panel a text edit opened, for the rest of that edit.
+                // Also hides the row a text edit opened, for the rest of that edit.
                 if textEditor.isEditing { textEditingPanelDismissed = true }
             } else {
                 toolOptionsOpen = true
@@ -8169,7 +8169,7 @@ class OverlayView: NSView {
             }
             needsDisplay = true
         case .more:
-            break  // the bar shows its own menu
+            break  // the bar shows its own popover
         case .beautifyStyle:
             beautifyStyleIndex = (beautifyStyleIndex + 1) % BeautifyRenderer.styles.count
             UserDefaults.standard.set(beautifyStyleIndex, forKey: "beautifyStyleIndex")
@@ -10190,14 +10190,22 @@ extension OverlayView: TextEditingCanvas {}
 private class TooltipBackgroundView: NSView {
     var text: String = ""
 
+    static func drawPlate(in rect: NSRect) {
+        let plate = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+        ToolbarLayout.bgColor.setFill()
+        plate.fill()
+        plate.lineWidth = 0.5
+        ToolbarLayout.iconColor.withAlphaComponent(0.18).setStroke()
+        plate.stroke()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 11, weight: .medium),
             .foregroundColor: ToolbarLayout.iconColor,
         ]
-        ToolbarLayout.bgColor.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
-        let pad: CGFloat = 6
+        Self.drawPlate(in: bounds)
+        let pad: CGFloat = 8
         (text as NSString).draw(at: NSPoint(x: pad, y: pad / 2), withAttributes: attrs)
     }
 }

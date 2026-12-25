@@ -36,14 +36,15 @@ enum CaptureMenuItemID: String, CaseIterable {
         }
     }
 
-    var symbolName: String {
+    /// SF Symbols in order of preference; later names cover older systems.
+    var symbolNames: [String] {
         switch self {
-        case .captureArea: return "crop"
-        case .captureScreen: return "desktopcomputer"
-        case .captureOCR: return "text.viewfinder"
-        case .quickCapture: return "square.and.arrow.down"
-        case .captureLastArea: return "arrow.counterclockwise.circle"
-        case .scrollCapture: return "scroll"
+        case .captureArea: return ["rectangle.dashed"]
+        case .captureScreen: return ["display"]
+        case .captureOCR: return ["text.viewfinder"]
+        case .quickCapture: return ["bolt"]
+        case .captureLastArea: return ["arrow.counterclockwise"]
+        case .scrollCapture: return ["arrow.up.and.down.text.horizontal", "scroll"]
         }
     }
 
@@ -201,7 +202,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     private var pinControllers: [PinWindowController] = []
     private var thumbnailControllers: [FloatingThumbnailController] = []
     private var ocrController: OCRResultController?
-    private var historyMenu: NSMenu?
     private var historyOverlayController: HistoryOverlayController?
     private var isCapturing = false
     private var delayCountdownWindow: NSWindow?
@@ -231,7 +231,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     /// The overlay controller whose selection is being scroll-captured.
     private var scrollCaptureOverlayController: OverlayWindowController?
     private var scrollCapturePreviewPanel: ScrollCapturePreviewPanel?
-    private var statusBarMenu: NSMenu?
+    private let statusPanel = StatusPanelController()
     private var captureSessionID: UInt = 0
     private var captureTimingTrace: CaptureTimingTrace?
     /// Launch Services can deliver file/URL open requests before
@@ -723,7 +723,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         applyNormalStatusBarIcon()
-        rebuildStatusBarMenu()
     }
 
     // User-customizable menu bar icon (see Settings → General → Appearance).
@@ -732,59 +731,30 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     static let statusBarIconSymbolNameKey = "statusBarIconSymbolName"
 
     private func applyNormalStatusBarIcon() {
-        if let button = statusItem.button {
-            applyPreferredIconImage(to: button)
-            if #available(macOS 27.0, *) {
-                // macOS 27 can open the native status-item menu behind an app
-                // in a fullscreen Space (#511). Pop the same menu up ourselves
-                // after the click (see `showStatusBarMenu`). Right-click and
-                // Control-click open it too, as they do with the native menu.
-                button.target = self
-                button.action = #selector(showStatusBarMenu(_:))
-                button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            } else {
-                // Use the NATIVE status-item menu (no custom click action).
-                // Showing the menu by synthesizing a click from the button's
-                // mouse-down action re-enters AppKit's mouse-tracking loop and
-                // can hang the main thread (which also kills the global hotkey).
-                // The menu's delegate handles modal dismissal + prewarm in
-                // menuWillOpen instead.
-                button.target = nil
-                button.action = nil
-                statusItem.menu = statusBarMenu
-            }
-        }
+        guard let button = statusItem.button else { return }
+        applyPreferredIconImage(to: button)
+        // The panel opens on release, once the button has finished tracking the click.
+        // Right-click and Control-click open it too, as they do with native menus.
+        statusItem.menu = nil
+        button.target = self
+        button.action = #selector(toggleStatusPanel(_:))
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
     }
 
-    /// macOS 27+: a status-bar click is waiting for its menu to pop up.
-    private var isStatusBarMenuPopUpPending = false
-
-    /// macOS 27+ only. Runs on mouse-up, once the button has finished tracking,
-    /// and pops the menu up on a later run-loop turn, so the menu's tracking
-    /// loop never nests inside the click (the hang described in
-    /// `applyNormalStatusBarIcon`). `menuWillOpen` still runs for a pop-up menu.
-    @objc private func showStatusBarMenu(_ button: NSStatusBarButton) {
-        guard !isStatusBarMenuPopUpPending, let window = button.window else { return }
-        let bottom = button.isFlipped ? button.bounds.maxY : button.bounds.minY
-        let leading = NSApp.userInterfaceLayoutDirection == .rightToLeft
-            ? button.bounds.maxX : button.bounds.minX
-        let anchor = window.convertPoint(toScreen: button.convert(
-            NSPoint(x: leading, y: bottom), to: nil
-        ))
-
-        // Use a screen-space anchor so AppKit does not attach the menu to
-        // the status item's window in a different Space. Wait for the click
-        // to finish before starting the menu's own mouse-tracking loop.
-        isStatusBarMenuPopUpPending = true
-        RunLoop.main.perform(inModes: [.default, .modalPanel]) { [weak self, weak button] in
-            MainActor.assumeIsolated {
-                self?.isStatusBarMenuPopUpPending = false
-                guard let self, let button, self.recordingEngine == nil,
-                      let menu = self.statusBarMenu else { return }
-                button.highlight(true)
-                defer { button.highlight(false) }
-                menu.popUp(positioning: nil, at: anchor, in: nil)
-            }
+    @objc private func toggleStatusPanel(_ button: NSStatusBarButton) {
+        guard recordingEngine == nil else { return }
+        guard !statusPanel.isOpen else { statusPanel.close(); return }
+        // Dismiss any active modal first, and pre-warm ScreenCaptureKit content while
+        // the user looks for the command.
+        ScreenCaptureManager.prewarm()
+        if let modalWindow = NSApp.modalWindow {
+            NSApp.stopModal()
+            modalWindow.close()
+        }
+        // The button clears its highlight when this click ends; open just after that.
+        DispatchQueue.main.async { [weak self, weak button] in
+            guard let self, let button, self.recordingEngine == nil else { return }
+            self.statusPanel.open(from: button, actions: self.makeStatusPanelActions())
         }
     }
 
@@ -848,7 +818,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // Menu bar icon visibility + appearance.
         setMenuBarIconVisible(!UserDefaults.standard.bool(forKey: "hideMenuBarIcon"))
         refreshStatusBarIcon()
-        rebuildStatusBarMenu()
     }
 
     /// Relaunch the app so settings read once at launch take effect. Launches a fresh
@@ -863,141 +832,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         }
     }
 
-    private func rebuildStatusBarMenu() {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-
-        for itemID in CaptureMenuItemID.orderedItems() {
-            menu.addItem(makeCaptureMenuItem(itemID))
-        }
-
-        // Capture Delay submenu
-        let delayItem = NSMenuItem(title: L("Capture Delay"), action: nil, keyEquivalent: "")
-        delayItem.image = NSImage(systemSymbolName: "timer", accessibilityDescription: nil)
-        delayItem.keepImageVisible()
-        let delaySubmenu = NSMenu()
-        delaySubmenu.autoenablesItems = false
-        let currentDelay = UserDefaults.standard.integer(forKey: "captureDelaySeconds")
-        for seconds in [0, 3, 5, 10, 30] {
-            let title = seconds == 0 ? L("None") : String(format: L("%d seconds"), seconds)
-            let item = NSMenuItem(title: title, action: #selector(setDelaySeconds(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = seconds
-            item.state = seconds == currentDelay ? .on : .off
-            delaySubmenu.addItem(item)
-        }
-        delayItem.submenu = delaySubmenu
-        menu.addItem(delayItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        let recordAreaItem = NSMenuItem(title: L("Record Area"), action: #selector(recordArea), keyEquivalent: "")
-        recordAreaItem.target = self
-        recordAreaItem.image = NSImage(systemSymbolName: "record.circle", accessibilityDescription: nil)
-        recordAreaItem.keepImageVisible()
-        HotkeyManager.applyMenuShortcut(for: .recordArea, to: recordAreaItem)
-        menu.addItem(recordAreaItem)
-
-        let recordScreenItem = NSMenuItem(title: L("Record Screen"), action: #selector(recordFullScreen), keyEquivalent: "")
-        recordScreenItem.target = self
-        recordScreenItem.image = NSImage(systemSymbolName: "menubar.dock.rectangle", accessibilityDescription: nil)
-        recordScreenItem.keepImageVisible()
-        HotkeyManager.applyMenuShortcut(for: .recordScreen, to: recordScreenItem)
-        menu.addItem(recordScreenItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        // Recent Captures submenu
-        let historyItem = NSMenuItem(title: L("Recent Captures"), action: nil, keyEquivalent: "")
-        historyItem.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
-        let historySubmenu = NSMenu()
-        historySubmenu.delegate = self
-        historyItem.submenu = historySubmenu
-        self.historyMenu = historySubmenu
-        menu.addItem(historyItem)
-
-        let historyOverlayItem = NSMenuItem(title: L("Show History Panel"), action: #selector(showHistoryOverlay), keyEquivalent: "")
-        historyOverlayItem.target = self
-        historyOverlayItem.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
-        HotkeyManager.applyMenuShortcut(for: .historyOverlay, to: historyOverlayItem)
-        menu.addItem(historyOverlayItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        let openImageItem = NSMenuItem(title: L("Open Image..."), action: #selector(openImageFromMenu), keyEquivalent: "")
-        openImageItem.target = self
-        openImageItem.image = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: nil)
-        menu.addItem(openImageItem)
-
-        let openVideoItem = NSMenuItem(title: L("Open Video..."), action: #selector(openVideoFromMenu), keyEquivalent: "")
-        openVideoItem.target = self
-        openVideoItem.image = NSImage(systemSymbolName: "film", accessibilityDescription: nil)
-        menu.addItem(openVideoItem)
-
-        let recordingsItem = NSMenuItem(title: L("Show Recordings in Finder"),
-            action: #selector(showRecordingsInFinder), keyEquivalent: "")
-        recordingsItem.target = self
-        recordingsItem.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-        menu.addItem(recordingsItem)
-
-        let pasteImageItem = NSMenuItem(title: L("Open from Clipboard"), action: #selector(openImageFromClipboard), keyEquivalent: "")
-        pasteImageItem.target = self
-        pasteImageItem.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)
-        HotkeyManager.applyMenuShortcut(for: .openFromClipboard, to: pasteImageItem)
-        menu.addItem(pasteImageItem)
-
-        let pinClipboardTitle = L("Pin from Clipboard")
-        let pinClipboardItem = NSMenuItem(title: pinClipboardTitle, action: #selector(pinFromClipboard), keyEquivalent: "")
-        pinClipboardItem.target = self
-        pinClipboardItem.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: pinClipboardTitle)
-        HotkeyManager.applyMenuShortcut(for: .pinFromClipboard, to: pinClipboardItem)
-        menu.addItem(pinClipboardItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        let prefsItem = NSMenuItem(title: L("Settings..."), action: #selector(openSettings), keyEquivalent: ",")
-        prefsItem.target = self
-        prefsItem.image = NSImage(systemSymbolName: "gear", accessibilityDescription: nil)
-        menu.addItem(prefsItem)
-
-        let updateItem = NSMenuItem(title: L("Check for Updates..."), action: #selector(checkForUpdates), keyEquivalent: "")
-        updateItem.target = self
-        updateItem.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
-        menu.addItem(updateItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        let quitItem = NSMenuItem(title: L("Quit macshot"), action: #selector(quitApp), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
-
-        menu.delegate = self  // menuWillOpen dismisses any modal + prewarms capture
-        statusBarMenu = menu
-        // Re-attach to the status item unless we're in recording mode (which owns
-        // the icon and uses a custom stop action with no menu). macOS 27 pops the
-        // menu up from the button action instead (see `applyNormalStatusBarIcon`).
-        if #unavailable(macOS 27.0), recordingEngine == nil {
-            statusItem?.menu = menu
-        }
-    }
-
-    private func makeCaptureMenuItem(_ itemID: CaptureMenuItemID) -> NSMenuItem {
-        let action: Selector
-        switch itemID {
-        case .captureArea: action = #selector(captureScreen)
-        case .captureScreen: action = #selector(captureFullScreen)
-        case .captureOCR: action = #selector(captureOCR)
-        case .quickCapture: action = #selector(quickCapture)
-        case .captureLastArea: action = #selector(captureLastArea)
-        case .scrollCapture: action = #selector(scrollCapture)
-        }
-
-        let item = NSMenuItem(title: itemID.title, action: action, keyEquivalent: "")
-        item.target = self
-        item.image = NSImage(systemSymbolName: itemID.symbolName, accessibilityDescription: nil)
-        item.keepImageVisible()
-        HotkeyManager.applyMenuShortcut(for: itemID.hotkeySlot, to: item)
-        return item
+    private func makeStatusPanelActions() -> StatusPanelActions {
+        StatusPanelActions(
+            capture: { [weak self] item in
+                switch item {
+                case .captureArea: self?.captureScreen()
+                case .captureScreen: self?.captureFullScreen()
+                case .captureOCR: self?.captureOCR()
+                case .quickCapture: self?.quickCapture()
+                case .captureLastArea: self?.captureLastArea()
+                case .scrollCapture: self?.scrollCapture()
+                }
+            },
+            recordArea: { [weak self] in self?.recordArea() },
+            recordScreen: { [weak self] in self?.recordFullScreen() },
+            showRecordings: { [weak self] in self?.showRecordingsInFinder() },
+            copyHistoryEntry: { [weak self] entry in self?.copyHistoryEntry(entry) },
+            showHistory: { [weak self] in self?.showHistoryOverlay() },
+            clearHistory: { [weak self] in self?.confirmClearHistory() },
+            openImage: { [weak self] in self?.openImageFromMenu() },
+            openVideo: { [weak self] in self?.openVideoFromMenu() },
+            openFromClipboard: { [weak self] in self?.openImageFromClipboard() },
+            pinFromClipboard: { [weak self] in self?.pinFromClipboard() },
+            openSettings: { [weak self] in self?.openSettings() },
+            checkForUpdates: { [weak self] in self?.checkForUpdates() },
+            quit: { [weak self] in self?.quitApp() })
     }
 
     // MARK: - Hotkey
@@ -1277,16 +1136,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         startCapture(fromMenu: fromMenu)
     }
 
-    @objc private func setDelaySeconds(_ sender: NSMenuItem) {
-        UserDefaults.standard.set(sender.tag, forKey: "captureDelaySeconds")
-        // Update checkmarks
-        if let menu = sender.menu {
-            for item in menu.items {
-                item.state = item.tag == sender.tag ? .on : .off
-            }
-        }
-    }
-
     /// Whether a new capture can start right now. The `begin*` entry points set
     /// their pending mode flag (pendingOCRMode, pendingRecordMode, …) BEFORE
     /// calling `startCapture`. If `startCapture` were to bail at its guards after
@@ -1305,6 +1154,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         guard !isCapturing else { return }
         // Don't allow captures while recording
         guard recordingEngine == nil else { return }
+        statusPanel.close()  // a hotkey may start a capture while it is open
         let trace = makeCaptureTimingTrace()
         captureTimingTrace = trace
         trace?.mark("startCapture entered fromMenu=\(fromMenu)")
@@ -1751,7 +1601,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     @objc private func keyboardInputSourceDidChange() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.rebuildStatusBarMenu()
             self.settingsController?.refreshShortcutDisplaysForKeyboardLayout()
         }
     }
@@ -2571,7 +2420,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             settingsController = SettingsWindowController()
             settingsController?.onHotkeyChanged = { [weak self] in
                 self?.registerHotkey()
-                self?.rebuildStatusBarMenu()
             }
             settingsController?.onEditorCommandShortcutChanged = { [weak self] in
                 self?.setupMainMenu()
@@ -3083,19 +2931,16 @@ extension AppDelegate: OverlayWindowControllerDelegate {
             button.image?.isTemplate = true
             button.image?.size = NSSize(width: 22, height: 22)
         }
+        statusPanel.close()
         statusItem.menu = nil
         statusItem.button?.target = self
         statusItem.button?.action = #selector(stopRecording)
-        if #available(macOS 27.0, *) {
-            // The normal macOS 27 icon also acts on right-click; stopping a take
-            // stays left-click only, as on earlier versions.
-            statusItem.button?.sendAction(on: .leftMouseUp)
-        }
+        // The normal icon also acts on right-click; stopping a take stays left-click only.
+        statusItem.button?.sendAction(on: .leftMouseUp)
     }
 
     private func exitRecordingMenuBarMode() {
         applyNormalStatusBarIcon()
-        rebuildStatusBarMenu()
 
         // Hide icon again if user had it hidden before recording
         if menuBarIconWasHidden {
@@ -3473,57 +3318,10 @@ extension AppDelegate: PinWindowControllerDelegate {
     }
 }
 
-// MARK: - NSMenuDelegate (status bar menu + Recent Captures submenu)
+// MARK: - Recent captures
 
-extension AppDelegate: NSMenuDelegate {
-    func menuWillOpen(_ menu: NSMenu) {
-        // Only for the main status-bar menu (the history submenu rebuilds via
-        // menuNeedsUpdate). Dismiss any active modal before the menu shows, and
-        // pre-warm ScreenCaptureKit content while the user browses.
-        guard menu === statusBarMenu else { return }
-        ScreenCaptureManager.prewarm()
-        if let modalWin = NSApp.modalWindow {
-            NSApp.stopModal()
-            modalWin.close()
-        }
-    }
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        // Only rebuild the history submenu, not the main status bar menu
-        guard menu === historyMenu else { return }
-
-        menu.removeAllItems()
-
-        let entries = ScreenshotHistory.shared.entries
-        if entries.isEmpty {
-            let emptyItem = NSMenuItem(title: L("No recent captures"), action: nil, keyEquivalent: "")
-            emptyItem.isEnabled = false
-            menu.addItem(emptyItem)
-            return
-        }
-
-        for (i, entry) in entries.enumerated() {
-            let title = "\(entry.pixelWidth) \u{00D7} \(entry.pixelHeight)  —  \(entry.timeAgoString)"
-            let item = NSMenuItem(title: title, action: #selector(copyHistoryEntry(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = i
-            item.image = ScreenshotHistory.shared.loadThumbnail(for: entry)
-            menu.addItem(item)
-        }
-
-        menu.addItem(NSMenuItem.separator())
-
-        let clearItem = NSMenuItem(title: L("Clear History"), action: #selector(clearHistory), keyEquivalent: "")
-        clearItem.target = self
-        clearItem.tag = 9000
-        menu.addItem(clearItem)
-    }
-
-    @objc private func copyHistoryEntry(_ sender: NSMenuItem) {
-        let index = sender.tag
-        let entries = ScreenshotHistory.shared.entries
-        guard index >= 0, index < entries.count else { return }
-        let entry = entries[index]
+extension AppDelegate {
+    private func copyHistoryEntry(_ entry: HistoryEntry) {
         guard let image = ScreenshotHistory.shared.loadImage(for: entry) else { return }
 
         ImageEncoder.copyToClipboard(image)
@@ -3533,10 +3331,6 @@ extension AppDelegate: NSMenuDelegate {
         if soundEnabled {
             CaptureSound.shared.play()
         }
-    }
-
-    @objc private func clearHistory() {
-        confirmClearHistory()
     }
 
     private func clearHistorySilently() {

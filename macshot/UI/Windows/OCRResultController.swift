@@ -41,10 +41,11 @@ class OCRResultController: NSObject {
 
         let panel = KeyablePanel(
             contentRect: NSRect(origin: origin, size: NSSize(width: W, height: H)),
-            styleMask: [.titled, .closable, .resizable],
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
+        panel.titlebarAppearsTransparent = true
         panel.title = qrCodes.isEmpty ? L("Text Recognition") : L("Text & QR Recognition")
         panel.level = .floating
         panel.isReleasedWhenClosed = false
@@ -63,13 +64,12 @@ class OCRResultController: NSObject {
 
         // ── Left: image preview ──────────────────────────────
         if let image = image {
-            let previewContainer = NSView(frame: NSRect(x: 0, y: 0, width: previewW, height: H))
+            let previewContainer = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: previewW, height: H))
             previewContainer.autoresizingMask = [.height]
-            previewContainer.wantsLayer = true
-            previewContainer.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.25).cgColor
+            previewContainer.material = .sidebar
             cv.addSubview(previewContainer)
 
-            let imgView = NSImageView(frame: previewContainer.bounds.insetBy(dx: 12, dy: 12))
+            let imgView = NSImageView(frame: NSRect(x: 14, y: 14, width: previewW - 28, height: H - 14 - 44))
             imgView.image = image
             imgView.imageScaling = .scaleProportionallyUpOrDown
             imgView.imageAlignment = .alignCenter
@@ -93,14 +93,15 @@ class OCRResultController: NSObject {
         let rightX = previewW + gap
         let rightW = W - rightX
         let footerH: CGFloat = 52
-        let headerH: CGFloat = 52
+        let titleBarH: CGFloat = 32
+        let headerH: CGFloat = 48 + titleBarH
 
         // Header bar (language selector + stats)
         let header = NSView(frame: NSRect(x: rightX, y: H - headerH, width: rightW, height: headerH))
         header.autoresizingMask = [.width, .minYMargin]
         cv.addSubview(header)
 
-        let headerRow = NSStackView(frame: NSRect(x: 12, y: 12, width: rightW - 24, height: 28))
+        let headerRow = NSStackView(frame: NSRect(x: 16, y: 10, width: rightW - 32, height: 28))
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
         headerRow.distribution = .fill
@@ -187,18 +188,22 @@ class OCRResultController: NSObject {
         // Copy button (primary, right-aligned)
         let copyBtn = NSButton(title: L("Copy") + "  ⌘↩", target: self, action: #selector(copyAll))
         copyBtn.bezelStyle = .rounded
-        copyBtn.frame = NSRect(x: rightW - 110, y: (footerH - 28) / 2, width: 100, height: 28)
+        let copyW = max(110, ceil(copyBtn.intrinsicContentSize.width) + 8)
+        copyBtn.frame = NSRect(x: rightW - 16 - copyW, y: (footerH - 28) / 2, width: copyW, height: 28)
         copyBtn.autoresizingMask = [.minXMargin]
         copyBtn.keyEquivalent = "\r"
         copyBtn.keyEquivalentModifierMask = [.command]
-        (copyBtn.cell as? NSButtonCell)?.backgroundColor = NSColor.controlAccentColor
+        copyBtn.bezelColor = .controlAccentColor
+        copyBtn.attributedTitle = NSAttributedString(string: copyBtn.title, attributes: [
+            .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 13, weight: .medium)])
         footer.addSubview(copyBtn)
         self.copyButton = copyBtn
 
         // AI Search button
         let aiSearchBtn = NSButton(title: L("AI Search"), target: self, action: #selector(openAISearch))
         aiSearchBtn.bezelStyle = .rounded
-        aiSearchBtn.frame = NSRect(x: rightW - 220, y: (footerH - 28) / 2, width: 100, height: 28)
+        let searchW = max(96, ceil(aiSearchBtn.intrinsicContentSize.width) + 8)
+        aiSearchBtn.frame = NSRect(x: copyBtn.frame.minX - 8 - searchW, y: (footerH - 28) / 2, width: searchW, height: 28)
         aiSearchBtn.autoresizingMask = [.minXMargin]
         footer.addSubview(aiSearchBtn)
 
@@ -219,8 +224,8 @@ class OCRResultController: NSObject {
         tv.isSelectable = true
         tv.isRichText = false
         tv.allowsUndo = true
-        tv.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        tv.textContainerInset = NSSize(width: 14, height: 14)
+        tv.font = NSFont.systemFont(ofSize: 14)
+        tv.textContainerInset = NSSize(width: 12, height: 14)
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.textContainer?.widthTracksTextView = true

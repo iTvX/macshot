@@ -43,14 +43,14 @@ enum ToolbarButtonAction {
     case webcam
     case recordSettings  // recording mode: open format/FPS/when-done popover
     case effects  // image effects (CIFilter adjustments + presets)
-    case toolOptions  // options chip: shows/hides the current tool's options panel
-    case more  // the bar's own overflow menu button
+    case toolOptions  // shows/hides the options row under the bar
+    case more  // the bar's own More button
 }
 
-/// Groups of the single annotation bar, in display order. Hairline dividers
+/// Groups of the annotation bar, in display order. Hairline dividers
 /// separate sections.
 enum ToolbarSection: Int, Comparable {
-    case leading, tools, style, history, outputs, finish
+    case tools, style, history, outputs, finish
 
     static func < (lhs: ToolbarSection, rhs: ToolbarSection) -> Bool { lhs.rawValue < rhs.rawValue }
 }
@@ -60,7 +60,7 @@ enum ToolbarButtonStyle: Equatable {
     case icon       // glyph button
     case swatch     // colour dot
     case chip       // value + chevron (tool options)
-    case labeled    // glyph + title on a quiet pill (Save)
+    case labeled    // glyph + title on a quiet pill
     case prominent  // glyph + title on a filled pill (Copy, Record)
 }
 
@@ -174,7 +174,7 @@ enum ToolbarCustomAction: Int {
         case .pin:
             return ToolbarButton(action: .pin, sfSymbol: "pin", tooltip: L("Pin"))
         case .ocr:
-            return ToolbarButton(action: .ocr, sfSymbol: "doc.text.viewfinder", tooltip: L("OCR & QR"))
+            return ToolbarButton(action: .ocr, sfSymbol: "text.viewfinder", tooltip: L("OCR & QR"))
         case .beautify:
             var button = ToolbarButton(action: .beautify, sfSymbol: "sparkles", tooltip: L("Beautify"))
             if beautifyEnabled {
@@ -199,12 +199,14 @@ enum ToolbarCustomAction: Int {
             return button
         case .record:
             guard !isEditorMode else { return nil }
-            var button = ToolbarButton(action: .record, sfSymbol: "video.fill", tooltip: L("Record"))
+            var button = ToolbarButton(action: .record, sfSymbol: "record.circle", tooltip: L("Record"))
             button.tintColor = ToolbarLayout.iconColor
             return button
         case .scrollCapture:
             guard !isRecording && !isEditorMode else { return nil }
-            return ToolbarButton(action: .scrollCapture, sfSymbol: "scroll", tooltip: L("Scroll Capture"))
+            let symbol: String
+            if #available(macOS 13.0, *) { symbol = "arrow.up.and.down.text.horizontal" } else { symbol = "scroll" }
+            return ToolbarButton(action: .scrollCapture, sfSymbol: symbol, tooltip: L("Scroll Capture"))
         case .invertColors:
             return ToolbarButton(
                 action: .invertColors,
@@ -367,6 +369,29 @@ class ToolbarLayout {
         UserDefaults.standard.removeObject(forKey: "toolbarBgColor")
     }
 
+    /// Every annotation tool in bar order.
+    static var allTools: [(tool: AnnotationTool, symbol: String, tooltip: String)] {
+        [
+            (.pencil, "scribble", L("Pencil (Draw)")),
+            (.line, "line.diagonal", L("Line")),
+            (.arrow, "arrow.up.right", L("Arrow")),
+            (.rectangle, "rectangle", L("Rectangle")),
+            (.ellipse, "oval", L("Ellipse")),
+            (.marker, {
+                if #available(macOS 14.0, *) { return "highlighter" }
+                return "paintbrush.pointed.fill"
+            }(), L("Marker")),
+            (.text, "_custom.text", L("Text")),
+            (.number, "1.circle", L("Number")),
+            (.pixelate, "_custom.checkerboard", L("Censor (Pixelate / Blur / Solid)")),
+            (.highlight, "sun.max", L("Highlight (Spotlight)")),
+            (.loupe, "magnifyingglass", L("Magnify (Loupe)")),
+            (.stamp, "face.smiling", L("Stamp / Emoji")),
+            (.colorSampler, "eyedropper", L("Color Picker")),
+            (.measure, "ruler", L("Measure (px)")),
+        ]
+    }
+
     /// Enabled annotation tools in bar order. A newly introduced tool is enabled once;
     /// tools the user switched off in Settings stay off.
     static func enabledTools() -> [(tool: AnnotationTool, symbol: String, tooltip: String)] {
@@ -392,28 +417,8 @@ class ToolbarLayout {
             UserDefaults.standard.set(allKnownToolRawValues, forKey: "knownToolRawValues")
         }
 
-        let tools: [(AnnotationTool, String, String)] = [
-            (.pencil, "scribble", L("Pencil (Draw)")),
-            (.line, "line.diagonal", L("Line")),
-            (.arrow, "arrow.up.right", L("Arrow")),
-            (.rectangle, "rectangle", L("Rectangle")),
-            (.ellipse, "oval", L("Ellipse")),
-            (.marker, {
-                if #available(macOS 14.0, *) { return "highlighter" }
-                return "paintbrush.pointed.fill"
-            }(), L("Marker")),
-            (.text, "_custom.text", L("Text")),
-            (.number, "1.circle", L("Number")),
-            (.pixelate, "_custom.checkerboard", L("Censor (Pixelate / Blur / Solid)")),
-            (.highlight, "sun.max", L("Highlight (Spotlight)")),
-            (.loupe, "magnifyingglass", L("Magnify (Loupe)")),
-            (.stamp, "face.smiling", L("Stamp / Emoji")),
-            (.colorSampler, "eyedropper", L("Color Picker")),
-            (.measure, "ruler", L("Measure (px)")),
-        ]
-        return tools
+        return allTools
             .filter { enabledRawValues?.contains($0.0.rawValue) ?? true }
-            .map { (tool: $0.0, symbol: $0.1, tooltip: $0.2) }
     }
 
     /// Tools offered from More rather than the bar, unless selected.
@@ -437,27 +442,19 @@ class ToolbarLayout {
         return order.map { (action: $0.0, inline: $0.1, group: $0.2) }
     }()
 
-    /// Everything the single bar shows for `mode`, in display order.
-    /// `toolOptions` is nil when the current tool has no options.
+    /// Everything the bar shows for `mode`, in display order. Colour, tool options,
+    /// undo and redo live in the options row; they move onto the bar while the row is
+    /// hidden. `toolOptions` is the chip's value, nil when the tool has no options.
     static func barButtons(
         mode: ToolbarBarMode,
         selectedTool: AnnotationTool = .arrow, selectedColor: NSColor = .systemRed,
-        toolOptions: (title: String, isOpen: Bool)? = nil,
+        optionsRowShown: Bool = false, toolOptions: String? = nil,
         beautifyEnabled: Bool = false, beautifyOptionsShown: Bool = false,
         translateEnabled: Bool = false, effectsActive: Bool = false
     ) -> [ToolbarButton] {
         if mode == .recording { return recordingButtons() }
         let isOverlay = mode == .overlay
         var buttons: [ToolbarButton] = []
-
-        if isOverlay {
-            var move = ToolbarButton(
-                action: .moveSelection, sfSymbol: "arrow.up.and.down.and.arrow.left.and.right",
-                tooltip: L("Move Selection"))
-            move.section = .leading
-            move.isEssential = true
-            buttons.append(move)
-        }
 
         for (tool, symbol, tip) in enabledTools() {
             var btn = ToolbarButton(action: .tool(tool), sfSymbol: symbol, tooltip: tip)
@@ -469,28 +466,24 @@ class ToolbarLayout {
             buttons.append(btn)
         }
 
-        var colorBtn = ToolbarButton(action: .color, sfSymbol: nil, tooltip: L("Color"))
-        colorBtn.bgColor = selectedColor
-        colorBtn.section = .style
-        colorBtn.style = .swatch
-        colorBtn.isEssential = true
-        buttons.append(colorBtn)
-        if let toolOptions {
+        if !optionsRowShown {
+            var colorBtn = ToolbarButton(action: .color, sfSymbol: nil, tooltip: L("Color"))
+            colorBtn.bgColor = selectedColor
+            colorBtn.section = .style
+            colorBtn.style = .swatch
+            colorBtn.isEssential = true
+            buttons.append(colorBtn)
             var chip = ToolbarButton(action: .toolOptions, sfSymbol: "chevron.down", tooltip: L("Tool Options"))
             chip.section = .style
             chip.style = .chip
-            chip.title = toolOptions.title
-            chip.isSelected = toolOptions.isOpen
+            chip.title = toolOptions
             chip.isEssential = true
             buttons.append(chip)
-        }
-
-        for (action, symbol, tip) in [(ToolbarButtonAction.undo, "arrow.uturn.backward", L("Undo")),
-                                      (.redo, "arrow.uturn.forward", L("Redo"))] {
-            var button = ToolbarButton(action: action, sfSymbol: symbol, tooltip: tip)
-            button.section = .history
-            button.keepPriority = 40
-            buttons.append(button)
+            for var button in historyButtons() {
+                button.section = .history
+                button.keepPriority = 40
+                buttons.append(button)
+            }
         }
 
         if isOverlay {
@@ -533,8 +526,6 @@ class ToolbarLayout {
         var save = ToolbarButton(action: .save, sfSymbol: "square.and.arrow.down", tooltip: saveTooltip)
         save.hasContextMenu = true
         save.section = .finish
-        save.style = .labeled
-        save.title = L("Save")
         save.isEssential = true
         buttons.append(save)
         var copy = ToolbarButton(action: .copy, sfSymbol: "doc.on.doc", tooltip: L("Copy"))
@@ -546,16 +537,14 @@ class ToolbarLayout {
         return buttons
     }
 
+    static func historyButtons() -> [ToolbarButton] {
+        [ToolbarButton(action: .undo, sfSymbol: "arrow.uturn.backward", tooltip: L("Undo")),
+         ToolbarButton(action: .redo, sfSymbol: "arrow.uturn.forward", tooltip: L("Redo"))]
+    }
+
     /// Recording setup: options for the take, then Cancel and the Record button.
     private static func recordingButtons() -> [ToolbarButton] {
         var buttons: [ToolbarButton] = []
-        var move = ToolbarButton(
-            action: .moveSelection, sfSymbol: "arrow.up.and.down.and.arrow.left.and.right",
-            tooltip: L("Move Selection"))
-        move.section = .leading
-        move.isEssential = true
-        buttons.append(move)
-
         let mouseHighlightOn = UserDefaults.standard.bool(forKey: "recordMouseHighlight")
         var mouseBtn = ToolbarButton(
             action: .mouseHighlight, sfSymbol: "cursorarrow.click.2", tooltip: L("Highlight Mouse Clicks"))
@@ -597,7 +586,7 @@ class ToolbarLayout {
 
         buttons.append(ToolbarButton(
             action: .recordSettings, sfSymbol: "gearshape", tooltip: L("Recording Settings")))
-        for index in 1..<buttons.count { buttons[index].keepPriority = 60 - index }
+        for index in buttons.indices { buttons[index].keepPriority = 60 - index }
 
         var cancel = ToolbarButton(action: .stopRecord, sfSymbol: "xmark", tooltip: L("Cancel Recording"))
         cancel.section = .finish

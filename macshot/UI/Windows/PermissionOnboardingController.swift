@@ -21,15 +21,16 @@ class PermissionOnboardingController: NSWindowController {
 
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 520),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 560),
+            styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = L("Welcome to macshot")
         window.center()
         window.isReleasedWhenClosed = false
-        window.titlebarAppearsTransparent = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
 
         super.init(window: window)
@@ -64,7 +65,7 @@ class PermissionOnboardingController: NSWindowController {
 
         // Title
         let title = NSTextField(labelWithString: L("macshot needs one permission"))
-        title.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        title.font = Theme.Font.title
         title.textColor = .labelColor
         title.alignment = .center
         title.translatesAutoresizingMaskIntoConstraints = false
@@ -75,7 +76,7 @@ class PermissionOnboardingController: NSWindowController {
         imgView.image = NSImage(named: "PermissionsGuide")
         imgView.imageScaling = .scaleProportionallyUpOrDown
         imgView.wantsLayer = true
-        imgView.layer?.cornerRadius = 7
+        imgView.layer?.cornerRadius = Theme.Radius.card
         imgView.layer?.masksToBounds = true
         imgView.translatesAutoresizingMaskIntoConstraints = false
         cv.addSubview(imgView)
@@ -83,10 +84,9 @@ class PermissionOnboardingController: NSWindowController {
         // Step indicator box
         let stepBox = NSBox()
         stepBox.boxType = .custom
-        stepBox.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.08)
-        stepBox.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.25)
-        stepBox.borderWidth = 1
-        stepBox.cornerRadius = 9
+        stepBox.fillColor = .quaternaryLabelColor
+        stepBox.borderWidth = 0
+        stepBox.cornerRadius = Theme.Radius.card
         stepBox.translatesAutoresizingMaskIntoConstraints = false
         cv.addSubview(stepBox)
 
@@ -141,23 +141,23 @@ class PermissionOnboardingController: NSWindowController {
 
         NSLayoutConstraint.activate([
             logoView.centerXAnchor.constraint(equalTo: cv.centerXAnchor),
-            logoView.topAnchor.constraint(equalTo: cv.topAnchor, constant: 20),
-            logoView.widthAnchor.constraint(equalToConstant: 44),
-            logoView.heightAnchor.constraint(equalToConstant: 44),
+            logoView.topAnchor.constraint(equalTo: cv.topAnchor, constant: 36),
+            logoView.widthAnchor.constraint(equalToConstant: 72),
+            logoView.heightAnchor.constraint(equalToConstant: 72),
 
-            title.topAnchor.constraint(equalTo: logoView.bottomAnchor, constant: 8),
+            title.topAnchor.constraint(equalTo: logoView.bottomAnchor, constant: 10),
             title.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 24),
             title.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -24),
 
             // Guide image — fixed small size, centered, just enough to orient the user
-            imgView.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
+            imgView.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 16),
             imgView.centerXAnchor.constraint(equalTo: cv.centerXAnchor),
-            imgView.widthAnchor.constraint(equalToConstant: 360),
-            imgView.heightAnchor.constraint(equalToConstant: floor(360 * imgAspect)),
+            imgView.widthAnchor.constraint(equalToConstant: 392),
+            imgView.heightAnchor.constraint(equalToConstant: floor(392 * imgAspect)),
 
             stepBox.topAnchor.constraint(equalTo: imgView.bottomAnchor, constant: 14),
-            stepBox.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 20),
-            stepBox.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -20),
+            stepBox.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 24),
+            stepBox.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -24),
             stepBox.heightAnchor.constraint(equalToConstant: 38),
 
             spin.leadingAnchor.constraint(equalTo: stepBox.leadingAnchor, constant: 12),
@@ -174,12 +174,12 @@ class PermissionOnboardingController: NSWindowController {
             openBtn.topAnchor.constraint(equalTo: stepBox.bottomAnchor, constant: 14),
             openBtn.centerXAnchor.constraint(equalTo: cv.centerXAnchor),
             openBtn.widthAnchor.constraint(equalToConstant: 260),
-            openBtn.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -20),
+            openBtn.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -24),
 
             contBtn.topAnchor.constraint(equalTo: stepBox.bottomAnchor, constant: 14),
             contBtn.centerXAnchor.constraint(equalTo: cv.centerXAnchor),
             contBtn.widthAnchor.constraint(equalToConstant: 260),
-            contBtn.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -20),
+            contBtn.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -24),
         ])
     }
 

@@ -1,15 +1,33 @@
 import Cocoa
 
-/// The current tool's options, shown as a panel hanging from the bar's options chip.
-/// Controls are built in one row; when the panel may not be that wide, whole groups
-/// (between separators) wrap onto further lines instead of scrolling.
+/// The options row attached to the bar: drawing colour, the current tool's options, and
+/// undo/redo at its end. The row is as wide as the bar. When a tool has more options
+/// than fit, choices collapse into pop-ups first; whole groups then wrap onto further
+/// lines instead of scrolling.
 class ToolOptionsRowView: ToolbarSurfaceView {
 
-    private static let separatorID = NSUserInterfaceItemIdentifier("toolOptionsSeparator")
+    /// Controls that stay together on one line.
+    private struct Group {
+        var controls: [(view: NSView, gap: CGFloat)] = []
+        /// Hairline before the group; nil where a small gap is enough.
+        var divider: NSView?
+        var width: CGFloat {
+            controls.enumerated().reduce(0) { $0 + $1.element.view.frame.width + ($1.offset > 0 ? $1.element.gap : 0) }
+        }
+        /// Space before the group when it does not start a line.
+        var leading: CGFloat = 13
+    }
+
+    private var groups: [Group] = []
+    private var trailing = Group()
     private var maximumWidth: CGFloat = .greatestFiniteMagnitude
-    /// Frames of the controls as built in a single row, before wrapping.
-    private var singleRowFrames: [ObjectIdentifier: NSRect] = [:]
-    private var controls: [NSView] { subviews }
+    /// Choices are shown as pop-ups because the row is too narrow for segments.
+    private(set) var isCompact = false
+    private var quickColors = ColorSwatchStrip.quickColors
+    /// Dimmed together while Smart Marker sizes the stroke itself.
+    private var strokeControls: [NSView] = []
+    private weak var colorStrip: ColorSwatchStrip?
+    private weak var collapseButton: ToolbarButtonView?
 
     weak var overlayView: OverlayView?
     private(set) var currentTool: AnnotationTool?
@@ -17,12 +35,14 @@ class ToolOptionsRowView: ToolbarSurfaceView {
     private(set) var editingAnnotation: Annotation?
     /// Snapshot taken before the first property edit, for undo.
     private var editingSnapshot: Annotation?
-    private let rowHeight: CGFloat = 40
+    static let rowHeight: CGFloat = 38
+    private var rowHeight: CGFloat { Self.rowHeight }
     private let padding: CGFloat = 10
-    /// The natural single-row content width calculated during rebuild.
+    /// Width that fits everything on one line.
     private(set) var contentWidth: CGFloat = 200
     /// Lines the controls currently wrap onto.
     private(set) var lineCount = 1
+
     // Consume clicks on gaps between controls so they don't fall through to OverlayView.
     // In editor mode, let gap clicks pass through so drawing works over the options area.
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -40,97 +60,89 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         addCursorRect(bounds, cursor: .arrow)
     }
 
-    /// Auto-tint controls to match toolbar accent color.
-    /// Buttons with tag 990+ are excluded (they have custom colors like red/green/white).
-    override func addSubview(_ view: NSView) {
-        super.addSubview(view)
-        if let btn = view as? NSButton, btn.tag < 990 { btn.contentTintColor = ToolbarLayout.accentColor }
-        if let slider = view as? NSSlider { slider.trackFillColor = ToolbarLayout.accentColor }
-        if let seg = view as? NSSegmentedControl { seg.selectedSegmentBezelColor = ToolbarLayout.accentColor }
-    }
-
     override init(frame: NSRect) {
         super.init(frame: frame)
+        castsShadow = false  // the bar's shadow surrounds both
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Limit the panel width; groups wrap onto more lines when the row is wider.
+    /// A hairline where the row meets the bar.
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard joinedEdge != .none else { return }
+        ToolbarLayout.iconColor.withAlphaComponent(0.1).setFill()
+        NSRect(x: 0, y: joinedEdge == .top ? bounds.maxY - 1 : 0, width: bounds.width, height: 1).fill()
+    }
+
+    override func join(_ edge: JoinedEdge, extent: CGFloat = 0) {
+        super.join(edge, extent: extent)
+        updateCollapseGlyph()
+    }
+
+    /// The row takes this width; see `isCompact` for what happens when that is too narrow.
     func setMaximumWidth(_ width: CGFloat) {
         guard abs(width - maximumWidth) > 0.5 else { return }
         maximumWidth = width
-        layoutLines()
+        if let currentTool { rebuild(for: currentTool) }
     }
+
+    // MARK: - Layout
 
     /// Lay the built controls out on as few lines as `maximumWidth` allows.
     private func layoutLines() {
-        let built = controls.filter { singleRowFrames[ObjectIdentifier($0)] != nil }
-        guard !built.isEmpty else {
-            lineCount = 1
-            frame.size = NSSize(width: contentWidth, height: rowHeight)
-            return
-        }
-        // Groups are the runs of controls between separators, in row order.
-        let ordered = built.sorted { singleRowFrames[ObjectIdentifier($0)]!.minX < singleRowFrames[ObjectIdentifier($1)]!.minX }
-        var groups: [[NSView]] = [[]]
-        var separators: [NSView?] = [nil]
-        for view in ordered {
-            if view.identifier == Self.separatorID {
-                groups.append([])
-                separators.append(view)
-            } else {
-                groups[groups.count - 1].append(view)
-            }
-        }
-        let available = max(120, maximumWidth - padding * 2)
-        let separatorGap: CGFloat = 13
-        func span(_ group: [NSView]) -> (minX: CGFloat, width: CGFloat) {
-            let frames = group.map { singleRowFrames[ObjectIdentifier($0)]! }
-            guard let minX = frames.map(\.minX).min(), let maxX = frames.map(\.maxX).max() else { return (0, 0) }
-            return (minX, maxX - minX)
-        }
-        // Greedy line filling; a group never splits.
+        let filled = groups.filter { !$0.controls.isEmpty }
+        contentWidth = padding * 2 + filled.enumerated().reduce(0) { $0 + $1.element.width + ($1.offset > 0 ? $1.element.leading : 0) }
+            + (trailing.controls.isEmpty ? 0 : trailing.width + 13)
+        let width = maximumWidth < .greatestFiniteMagnitude ? maximumWidth : contentWidth
+        let available = max(120, width - padding * 2)
+        // Undo and redo end the first line, or take a line of their own in a very narrow row.
+        let trailingWidth = trailing.controls.isEmpty ? 0 : trailing.width + 13
+        let sharesFirstLine = (filled.first?.width ?? 0) + trailingWidth <= available
+
         var lines: [[Int]] = [[]]
-        var lineWidth: CGFloat = 0
-        for (index, group) in groups.enumerated() where !group.isEmpty {
-            let width = span(group).width
-            let needed = lines[lines.count - 1].isEmpty ? width : lineWidth + separatorGap + width
-            if needed > available && !lines[lines.count - 1].isEmpty && contentWidth > maximumWidth {
+        var used: CGFloat = 0
+        for (index, group) in filled.enumerated() {
+            let capacity = lines.count == 1 && sharesFirstLine ? available - trailingWidth : available
+            let isFirst = lines[lines.count - 1].isEmpty
+            let needed = isFirst ? group.width : used + group.leading + group.width
+            if needed > capacity + 0.5 && !isFirst {
                 lines.append([index])
-                lineWidth = width
+                used = group.width
             } else {
                 lines[lines.count - 1].append(index)
-                lineWidth = needed
+                used = needed
             }
         }
+        if !sharesFirstLine { lines.append([]) }
         lineCount = lines.count
-        var widest: CGFloat = 0
-        for (lineIndex, line) in lines.enumerated() {
-            let yOffset = CGFloat(lineCount - 1 - lineIndex) * rowHeight
-            var cursor = padding
-            for (position, groupIndex) in line.enumerated() {
-                if let separator = separators[groupIndex] {
-                    let original = singleRowFrames[ObjectIdentifier(separator)]!
-                    separator.isHidden = position == 0
-                    if position > 0 {
-                        separator.frame = NSRect(x: cursor + (separatorGap - original.width) / 2, y: original.minY + yOffset,
-                                                 width: original.width, height: original.height)
-                        cursor += separatorGap
-                    }
-                }
-                let groupSpan = span(groups[groupIndex])
-                for view in groups[groupIndex] {
-                    let original = singleRowFrames[ObjectIdentifier(view)]!
-                    view.frame = NSRect(x: cursor + original.minX - groupSpan.minX, y: original.minY + yOffset,
-                                        width: original.width, height: original.height)
-                }
-                cursor += groupSpan.width
+
+        func placeGroup(_ group: Group, at start: CGFloat, lineY: CGFloat) -> CGFloat {
+            var x = start
+            for (position, control) in group.controls.enumerated() {
+                if position > 0 { x += control.gap }
+                let size = control.view.frame.size
+                control.view.frame.origin = NSPoint(x: x, y: lineY + ((rowHeight - size.height) / 2).rounded())
+                x += size.width
             }
-            widest = max(widest, cursor + padding)
+            return x
         }
-        // Leading separators of empty groups stay hidden.
-        for (index, group) in groups.enumerated() where group.isEmpty { separators[index]?.isHidden = true }
-        frame.size = NSSize(width: max(widest, 120), height: rowHeight * CGFloat(lineCount))
+        for (lineIndex, line) in lines.enumerated() {
+            let lineY = CGFloat(lines.count - 1 - lineIndex) * rowHeight
+            var x = padding
+            for (position, index) in line.enumerated() {
+                let group = filled[index]
+                group.divider?.isHidden = position == 0
+                if position > 0 {
+                    group.divider?.frame = NSRect(x: x + 6, y: lineY + 11, width: 1, height: rowHeight - 22)
+                    x += group.leading
+                }
+                x = placeGroup(group, at: x, lineY: lineY)
+            }
+        }
+        let trailingLine: CGFloat = sharesFirstLine ? CGFloat(lines.count - 1) : 0
+        _ = placeGroup(trailing, at: width - padding - trailing.width, lineY: trailingLine * rowHeight)
+        frame.size = NSSize(width: width, height: rowHeight * CGFloat(lineCount))
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -145,29 +157,22 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         rebuild(for: ann.tool)
     }
 
-    /// Clear editing state so future rebuilds use global tool defaults.
-    /// Update color swatches in-place without rebuilding the entire row.
+    /// Update colours in place without rebuilding the row (which would take a popover's anchor away).
     func updateSwatchColors() {
         guard let ov = overlayView else { return }
-        // Text background swatch (tag 975)
-        if let swatch = viewWithTag(975) {
-            swatch.layer?.backgroundColor = ov.textEditor.bgColor.cgColor
-        }
-        // Text outline swatch (tag 976)
-        if let swatch = viewWithTag(976) {
-            swatch.layer?.backgroundColor = ov.textEditor.outlineColor.cgColor
-        }
-        // Text glyph-stroke swatch (tag 977)
-        if let swatch = viewWithTag(977) {
-            swatch.layer?.backgroundColor = ov.textEditor.glyphStrokeColor.cgColor
-        }
-        // Annotation outline swatch (tag 978)
-        if let swatch = viewWithTag(978) {
-            let col = editingAnnotation?.outlineColor ?? Self.savedOutlineColor
-            swatch.layer?.backgroundColor = col.cgColor
+        colorStrip?.current = ov.currentColor
+        func set(_ tag: Int, _ color: NSColor) { (viewWithTag(tag) as? BarColorWell)?.color = color }
+        set(975, ov.textEditor.bgColor)
+        set(976, currentTool == .loupe ? loupeOutlineColor(ov) : ov.textEditor.outlineColor)
+        set(977, ov.textEditor.glyphStrokeColor)
+        set(978, editingAnnotation?.outlineColor ?? Self.savedOutlineColor)
+        if currentTool == .loupe, ov.currentLoupeOutlineEnabled {
+            (viewWithTag(976) as? BarColorWell)?.isActive = true
+            (viewWithTag(986) as? BarPillButton)?.state = .on
         }
     }
 
+    /// Clear editing state so future rebuilds use global tool defaults.
     func clearEditingAnnotation() {
         commitEditingSnapshot()
         editingAnnotation = nil
@@ -189,496 +194,561 @@ class ToolOptionsRowView: ToolbarSurfaceView {
 
     /// Rebuild the options row for the given tool. Call when tool or state changes.
     func rebuild(for tool: AnnotationTool) {
-        effectiveAppearance.performAsCurrentDrawingAppearance { rebuildContent(for: tool) }
-        singleRowFrames = Dictionary(uniqueKeysWithValues: controls.map { (ObjectIdentifier($0), $0.frame) })
-        layoutLines()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            // Shorten the labels first, then the colours. A row that wraps even so has room
+            // for all of them again.
+            let all = ColorSwatchStrip.quickColors
+            for (compact, colors) in [(false, all), (true, all), (true, ColorSwatchStrip.fewerQuickColors), (true, all)] {
+                isCompact = compact
+                quickColors = colors
+                rebuildContent(for: tool)
+                layoutLines()
+                if contentWidth <= maximumWidth { break }
+            }
+        }
+        needsDisplay = true
     }
 
+    /// Tools drawn in the current colour show the common colours; the others only its well.
+    private static let colorTools: Set<AnnotationTool> = [
+        .pencil, .line, .arrow, .rectangle, .filledRectangle, .ellipse, .marker, .text, .number, .measure, .select, .colorSampler,
+    ]
+
     private func rebuildContent(for tool: AnnotationTool) {
-        // Remove old subviews
-        controls.forEach { $0.removeFromSuperview() }
-        singleRowFrames = [:]
+        subviews.forEach { $0.removeFromSuperview() }
+        groups = []
+        trailing = Group()
+        strokeControls = []
         guard let ov = overlayView else { return }
-
         currentTool = tool
-        var curX: CGFloat = padding
+        defer { addTrailingControls(ov) }
 
-        // ── Beautify options (overrides tool options when active) ──
+        // Beautify takes the row over while it is being set up.
         if ov.showBeautifyInOptionsRow {
-            curX = addBeautifyOptions(at: curX, ov: ov)
-            let totalW = max(curX + padding, 200)
-            contentWidth = totalW
-            frame.size = NSSize(width: totalW, height: rowHeight)
+            addBeautifyOptions(ov)
             return
         }
 
-        // ── Stroke width slider (most drawing tools) ──
-        let hasStroke = [.pencil, .line, .arrow, .rectangle, .ellipse, .marker, .number, .loupe].contains(tool)
-        if hasStroke {
-            curX = addStrokeSlider(at: curX, tool: tool, ov: ov)
+        beginGroup()
+        let strip = ColorSwatchStrip(current: ov.currentColor, quickColors: Self.colorTools.contains(tool) ? quickColors : [])
+        strip.onPick = { [weak self, weak ov] color in
+            ov?.pickDrawColor(color)
+            self?.updateSwatchColors()
         }
-        if tool == .loupe {
-            curX = addSeparator(at: curX)
-            curX = addLoupeMagnificationSlider(at: curX, ov: ov)
-            curX = addSeparator(at: curX)
-            curX = addLoupeOutlineControls(at: curX, ov: ov)
+        strip.onOpenPicker = { [weak ov] anchor in
+            if PopoverHelper.toggleClosedIfOpen() { return }
+            ov?.showColorPickerPopover(target: .drawColor, anchorView: anchor)
         }
-        if tool == .highlight {
-            curX = addHighlightDimSlider(at: curX, ov: ov)
-            curX = addSeparator(at: curX)
-            curX = addHighlightBorderSegment(at: curX, ov: ov)
-            let totalW = max(curX + padding, 200)
-            contentWidth = totalW
-            frame.size = NSSize(width: totalW, height: rowHeight)
-            return
-        }
+        add(strip)
+        colorStrip = strip
 
-        // ── Line style (line, pencil, rectangle) ──
-        let hasLineStyle = [.line, .pencil, .rectangle, .arrow, .ellipse].contains(tool)
-        if hasLineStyle {
-            if hasStroke { curX = addSeparator(at: curX) }
-            curX = addLineStyleSegment(at: curX, ov: ov)
+        if [.pencil, .line, .arrow, .rectangle, .ellipse, .marker, .number, .loupe].contains(tool) {
+            addStrokeSlider(tool, ov)
         }
+        switch tool {
+        case .loupe:
+            addLoupeMagnificationSlider(ov)
+            addLoupeOutlineControls(ov)
+        case .highlight:
+            addHighlightDimSlider(ov)
+            addHighlightBorderSegment(ov)
+        case .pencil:
+            addLineStyleSegment(ov)
+            addPencilOptions(ov)
+        case .line:
+            addLineStyleSegment(ov)
+            addOutlineControls(ov)
+        case .arrow:
+            addLineStyleSegment(ov)
+            addArrowStyleSegment(ov)
+            addOutlineControls(ov)
+            addArrowFlip(ov)
+        case .rectangle:
+            addLineStyleSegment(ov)
+            addShapeFillSegment(tool, ov)
+            addCornerRadiusSlider(ov)
+            addOutlineControls(ov)
+        case .ellipse:
+            addLineStyleSegment(ov)
+            addShapeFillSegment(tool, ov)
+            addOutlineControls(ov)
+        case .marker:
+            addSmartMarkerToggle(ov)
+        case .number:
+            addNumberOptions(ov)
+            addOutlineControls(ov)
+        case .text: addTextOptions(ov)
+        case .measure: addMeasureOptions(ov)
+        case .stamp: addStampOptions(ov)
+        case .pixelate: addRedactOptions(ov)
+        default: break
+        }
+    }
 
-        // ── Arrow style + outline + reverse toggle ──
-        if tool == .arrow {
-            curX = addSeparator(at: curX)
-            curX = addArrowStyleSegment(at: curX, ov: ov)
-            curX = addSeparator(at: curX)
-            curX = addOutlineControls(at: curX, ov: ov)
-            curX = addSeparator(at: curX)
-            let flipIsOn = editingAnnotation?.arrowReversed ?? ov.arrowReversed
-            curX = addToggle(at: curX, title: L("Flip"), isOn: flipIsOn) { [weak self, weak ov] isOn in
-                if let ann = self?.editingAnnotation {
-                    self?.ensureSnapshot()
-                    ann.arrowReversed = isOn
-                    ov?.cachedCompositedImage = nil
-                }
-                ov?.arrowReversed = isOn
-                UserDefaults.standard.set(isOn, forKey: "arrowReversed")
-                ov?.needsDisplay = true
+    // MARK: - Building blocks
+
+    private func beginGroup(divider: Bool = true, gap: CGFloat = 8) {
+        var group = Group(leading: divider ? 13 : gap)
+        if divider && !groups.isEmpty {
+            let line = NSView(frame: .zero)
+            line.wantsLayer = true
+            line.layer?.backgroundColor = ToolbarLayout.iconColor.withAlphaComponent(0.1).cgColor
+            addSubview(line)
+            group.divider = line
+        }
+        groups.append(group)
+    }
+
+    private func add(_ view: NSView, gap: CGFloat = 4) {
+        addSubview(view)
+        groups[groups.count - 1].controls.append((view, gap))
+    }
+
+    private func addTrailing(_ view: NSView, gap: CGFloat = 2) {
+        addSubview(view)
+        trailing.controls.append((view, gap))
+    }
+
+    @discardableResult
+    private func addLabel(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = BarControl.font
+        label.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.55)
+        label.sizeToFit()
+        add(label, gap: 6)
+        return label
+    }
+
+    /// Stands in for a label when the row is short of space.
+    @discardableResult
+    private func addGlyphLabel(_ symbol: String, _ meaning: String) -> NSView {
+        let view = NSImageView(image: Theme.symbol(symbol, size: 12, weight: .medium,
+                                                   color: ToolbarLayout.iconColor.withAlphaComponent(0.55)) ?? NSImage())
+        view.toolTip = meaning
+        view.setAccessibilityElement(false)
+        view.frame.size = NSSize(width: 15, height: 16)
+        add(view, gap: 6)
+        return view
+    }
+
+    @discardableResult
+    private func addValue(_ text: String, width: CGFloat, tag: Int) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        label.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.8)
+        label.alignment = .left
+        label.frame.size = NSSize(width: width, height: 14)
+        label.tag = tag
+        add(label, gap: 6)
+        return label
+    }
+
+    @discardableResult
+    private func addSlider(_ value: CGFloat, _ range: ClosedRange<Double>, width: CGFloat, action: Selector) -> NSSlider {
+        let slider = NSSlider(value: Double(value), minValue: range.lowerBound, maxValue: range.upperBound, target: self, action: action)
+        slider.controlSize = .small
+        slider.isContinuous = true
+        slider.trackFillColor = ToolbarLayout.accentColor
+        slider.frame.size = NSSize(width: isCompact ? (width * 0.7).rounded() : width, height: 20)
+        add(slider, gap: 6)
+        return slider
+    }
+
+    @discardableResult
+    private func addSegments(_ items: [BarSegments.Item], selected: Int, action: Selector, collapses: Bool = false) -> BarSegments {
+        let segments = BarSegments(items, selected: selected, target: self, action: action)
+        segments.isCollapsed = collapses && isCompact
+        segments.frame.size = segments.intrinsicContentSize
+        add(segments)
+        return segments
+    }
+
+    @discardableResult
+    private func addPill(_ title: String, symbol: String? = nil, toggles: Bool = false, isOn: Bool = false, chevron: Bool = false,
+                         quiet: Bool = false, tag: Int = 0, toolTip: String? = nil, gap: CGFloat = 4, action: Selector) -> BarPillButton {
+        let button = BarPillButton(title: title, symbol: symbol, toggles: toggles, isOn: isOn, target: self, action: action)
+        button.showsChevron = chevron
+        button.isQuiet = quiet
+        button.tag = tag
+        button.toolTip = toolTip
+        button.frame.size = NSSize(width: button.naturalWidth, height: BarControl.height)
+        add(button, gap: gap)
+        return button
+    }
+
+    private func addWell(_ color: NSColor, isActive: Bool, tag: Int, action: Selector) {
+        add(BarColorWell(color: color, isActive: isActive, tag: tag, target: self, action: action), gap: 5)
+    }
+
+    private func addToggle(_ title: String, symbol: String? = nil, isOn: Bool, action: @escaping (Bool) -> Void) {
+        let button = addPill(title, symbol: symbol, toggles: true, isOn: isOn, toolTip: symbol == nil ? nil : title, action: #selector(ToggleHandler.toggled(_:)))
+        let handler = ToggleHandler(action: action)
+        button.target = handler
+        objc_setAssociatedObject(button, "handler", handler, .OBJC_ASSOCIATION_RETAIN)
+    }
+
+    /// Undo, redo and the button that hides the row; ✕ and ✓ while text is being edited.
+    private func addTrailingControls(_ ov: OverlayView) {
+        if ov.textEditor.isEditing && currentTool == .text && !ov.showBeautifyInOptionsRow {
+            for (symbol, label, color, action, tag) in [
+                ("xmark", L("Cancel"), NSColor.systemRed, #selector(textCancelClicked), 990),
+                ("checkmark", L("Done"), NSColor.systemGreen, #selector(textConfirmClicked), 991),
+            ] {
+                let button = BarPillButton(title: label, symbol: symbol, target: self, action: action)
+                button.solidColor = color
+                button.toolTip = label
+                button.tag = tag
+                button.frame.size = NSSize(width: 30, height: BarControl.height)
+                addTrailing(button, gap: 4)
             }
         }
-
-        // ── Shape fill style (rectangle, ellipse) ──
-        if tool == .rectangle || tool == .ellipse {
-            curX = addSeparator(at: curX)
-            curX = addShapeFillSegment(at: curX, tool: tool, ov: ov)
-        }
-
-        // ── Corner radius slider (rectangle) ──
-        if tool == .rectangle {
-            curX = addSeparator(at: curX)
-            curX = addCornerRadiusSlider(at: curX, ov: ov)
-        }
-
-
-
-        // ── Pencil smooth mode selector ──
-        if tool == .pencil {
-            curX = addSeparator(at: curX)
-            let seg = NSSegmentedControl(labels: [L("None"), L("Smooth"), L("Refined")],
-                                          trackingMode: .selectOne,
-                                          target: self, action: #selector(pencilSmoothModeChanged(_:)))
-            seg.selectedSegment = ov.pencilSmoothMode
-            seg.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-            (seg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-            seg.sizeToFit()
-            seg.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: seg.frame.width, height: 22)
-            addSubview(seg)
-            curX += seg.frame.width + 4
-
-            // ── Pressure sensitivity toggle ──
-            curX = addSeparator(at: curX)
-            curX = addToggle(at: curX, title: L("Pressure"), isOn: ov.pencilPressureEnabled) { [weak ov] isOn in
-                ov?.pencilPressureEnabled = isOn
-                UserDefaults.standard.set(isOn, forKey: "pencilPressureEnabled")
+        var items = ToolbarLayout.historyButtons()
+        items.append(ToolbarButton(action: .toolOptions, sfSymbol: "chevron.up", tooltip: L("Tool Options")))
+        for (index, data) in items.enumerated() {
+            let button = ToolbarButtonView(action: data.action, sfSymbol: data.sfSymbol, tooltip: data.tooltip)
+            button.glyphSize = index == items.count - 1 ? 11 : 14
+            button.frame.size = NSSize(width: index == items.count - 1 ? 24 : 28, height: 28)
+            button.onClick = { [weak ov] in ov?.handleToolbarAction($0) }
+            button.onHover = { [weak ov, weak button] action, hovered in
+                ov?.handleToolbarButtonHover(action, hovered: hovered, button: button)
             }
+            addTrailing(button, gap: index == 0 ? 8 : 1)
+            if index == items.count - 1 { collapseButton = button }
         }
+        updateCollapseGlyph()
+    }
 
-        // ── Smart marker toggle ──
-        if tool == .marker {
-            curX = addSeparator(at: curX)
-            curX = addToggle(at: curX, title: L("Smart"), isOn: ov.smartMarkerEnabled) { [weak ov, weak self] isOn in
-                ov?.smartMarkerEnabled = isOn
-                UserDefaults.standard.set(isOn, forKey: "smartMarkerEnabled")
-                ov?.updateCursorForCurrentTool()
-                ov?.needsDisplay = true
-                // Rebuild to update stroke slider enabled state
-                self?.rebuild(for: .marker)
-                ov?.refreshToolOptionsChip()
-            }
-            // Disable stroke slider when smart marker is on (auto-sized)
-            if ov.smartMarkerEnabled {
-                for sub in controls {
-                    if let slider = sub as? NSSlider, slider.tag == AnnotationTool.marker.rawValue {
-                        slider.isEnabled = false
-                        slider.alphaValue = 0.35
-                    }
-                }
-                if let label = viewWithTag(997) as? NSTextField {
-                    label.alphaValue = 0.35
-                }
-                // Also dim the "Stroke" label
-                for sub in controls {
-                    if let tf = sub as? NSTextField, tf.stringValue == L("Stroke"), tf.tag == 0 {
-                        tf.alphaValue = 0.35
-                    }
-                }
-            }
-        }
-
-        // ── Number format + start-at ──
-        if tool == .number {
-            curX = addSeparator(at: curX)
-            curX = addNumberOptions(at: curX, ov: ov)
-        }
-
-        // ── Text formatting ──
-        if tool == .text {
-            curX = addTextOptions(at: curX, ov: ov)
-        }
-
-        // ── Measure px/pt toggle ──
-        if tool == .measure {
-            curX = addMeasureToggle(at: curX, ov: ov)
-        }
-
-        // ── Stamp/emoji row ──
-        if tool == .stamp {
-            curX = addStampOptions(at: curX, ov: ov)
-        }
-
-        // ── Censor tool: mode selector + redact buttons ──
-        if tool == .pixelate {
-            curX = addCensorModeSegment(at: curX, ov: ov)
-            curX = addSeparator(at: curX)
-            curX = addRedactOptions(at: curX, ov: ov)
-        }
-
-        // ── Outline toggle + color swatch (line, rectangle, ellipse, number — arrow handled above) ──
-        let hasOutlineGeneric: [AnnotationTool] = [.line, .rectangle, .ellipse, .number]
-        if hasOutlineGeneric.contains(tool) {
-            curX = addSeparator(at: curX)
-            curX = addOutlineControls(at: curX, ov: ov)
-        }
-
-        // Size the row
-        let totalW = max(curX + padding, 200)
-        contentWidth = totalW
-        frame.size = NSSize(width: totalW, height: rowHeight)
-
-        // Right-align cancel/confirm buttons for text tool
-        if let confirmBtn = viewWithTag(991) {
-            confirmBtn.frame.origin.x = totalW - padding - 28
-        }
-        if let cancelBtn = viewWithTag(990) {
-            cancelBtn.frame.origin.x = totalW - padding - 28 - 4 - 28
-        }
+    private func updateCollapseGlyph() {
+        guard let collapseButton else { return }
+        // Points at the bar, where the row goes.
+        collapseButton.sfSymbol = joinedEdge == .bottom ? "chevron.down" : "chevron.up"
+        collapseButton.needsDisplay = true
     }
 
     // MARK: - Section builders
 
-    private func addSeparator(at x: CGFloat) -> CGFloat {
-        let sep = NSView(frame: NSRect(x: x + 6, y: 10, width: 1, height: rowHeight - 20))
-        sep.identifier = Self.separatorID
-        sep.wantsLayer = true
-        sep.layer?.backgroundColor = ToolbarLayout.iconColor.withAlphaComponent(0.1).cgColor
-        addSubview(sep)
-        return x + 13
-    }
-
-    private func addStrokeSlider(at x: CGFloat, tool: AnnotationTool, ov: OverlayView) -> CGFloat {
-        var curX = x
-
-        let nameLabel = NSTextField(labelWithString: tool == .loupe ? L("Size") : L("Stroke"))
-        nameLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        nameLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.4)
-        nameLabel.sizeToFit()
-        nameLabel.frame.origin = NSPoint(x: curX, y: (rowHeight - nameLabel.frame.height) / 2)
-        addSubview(nameLabel)
-        curX += nameLabel.frame.width + 4
-
-        let currentVal: CGFloat
-        if tool == .loupe, let ann = editingAnnotation {
-            currentVal = min(ann.boundingRect.width, ann.boundingRect.height)
+    private func addStrokeSlider(_ tool: AnnotationTool, _ ov: OverlayView) {
+        beginGroup()
+        let isLoupe = tool == .loupe
+        strokeControls.append(isCompact
+            ? addGlyphLabel(isLoupe ? "circle.dashed" : "lineweight", isLoupe ? L("Size") : L("Stroke"))
+            : addLabel(isLoupe ? L("Size") : L("Stroke")))
+        let value: CGFloat
+        if isLoupe, let ann = editingAnnotation {
+            value = min(ann.boundingRect.width, ann.boundingRect.height)
         } else {
-            currentVal = editingAnnotation?.strokeWidth ?? ov.activeStrokeWidthForTool(tool)
+            value = editingAnnotation?.strokeWidth ?? ov.activeStrokeWidthForTool(tool)
         }
-        let sliderW: CGFloat = 100
-        let slider = NSSlider(value: Double(currentVal),
-                              minValue: tool == .loupe ? 40 : 1, maxValue: tool == .loupe ? 320 : 30,
-                              target: self, action: #selector(strokeSliderChanged(_:)))
-        slider.frame = NSRect(x: curX, y: (rowHeight - 20) / 2, width: sliderW, height: 20)
-        slider.isContinuous = true
+        let slider = addSlider(value, isLoupe ? 40...320 : 1...30, width: 92, action: #selector(strokeSliderChanged(_:)))
         slider.tag = tool.rawValue
-        addSubview(slider)
-        curX += sliderW + 4
-
-        let val = Int(currentVal)
-        let valStr = tool == .loupe ? "\(val)" : "\(val)px"
-        let labelW: CGFloat = tool == .loupe ? 32 : 28
-        let label = NSTextField(labelWithString: valStr)
-        label.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-        label.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.6)
-        label.alignment = .right
-        label.frame = NSRect(x: curX, y: (rowHeight - 14) / 2, width: labelW, height: 14)
-        label.tag = 997  // stroke value label
-        addSubview(label)
-        curX += labelW
-
-        return curX
+        slider.setAccessibilityLabel(isLoupe ? L("Size") : L("Stroke"))
+        slider.toolTip = isLoupe ? L("Size") : L("Stroke")
+        strokeControls.append(slider)
+        strokeControls.append(addValue(isLoupe ? "\(Int(value))" : "\(Int(value))px", width: 27, tag: 997))
     }
 
-    private func addLoupeMagnificationSlider(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-
-        let nameLabel = NSTextField(labelWithString: L("Zoom"))
-        nameLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        nameLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.4)
-        nameLabel.sizeToFit()
-        nameLabel.frame.origin = NSPoint(x: curX, y: (rowHeight - nameLabel.frame.height) / 2)
-        addSubview(nameLabel)
-        curX += nameLabel.frame.width + 4
-
-        let currentVal = editingAnnotation?.loupeMagnification ?? ov.currentLoupeMagnification
-        let sliderW: CGFloat = 84
-        let slider = NSSlider(value: Double(currentVal),
-                              minValue: 1.1, maxValue: 6.0,
-                              target: self, action: #selector(loupeMagnificationChanged(_:)))
-        slider.frame = NSRect(x: curX, y: (rowHeight - 20) / 2, width: sliderW, height: 20)
-        slider.isContinuous = true
-        addSubview(slider)
-        curX += sliderW + 4
-
-        let label = NSTextField(labelWithString: String(format: "%.1fx", currentVal))
-        label.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-        label.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.6)
-        label.alignment = .right
-        label.frame = NSRect(x: curX, y: (rowHeight - 14) / 2, width: 38, height: 14)
-        label.tag = 994
-        addSubview(label)
-        curX += 38
-
-        return curX
+    private func addLoupeMagnificationSlider(_ ov: OverlayView) {
+        beginGroup()
+        addLabel(L("Zoom"))
+        let value = editingAnnotation?.loupeMagnification ?? ov.currentLoupeMagnification
+        addSlider(value, 1.1...6, width: 84, action: #selector(loupeMagnificationChanged(_:))).setAccessibilityLabel(L("Zoom"))
+        addValue(String(format: "%.1fx", value), width: 32, tag: 994)
     }
 
-    private func addHighlightDimSlider(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-
-        let nameLabel = NSTextField(labelWithString: L("Dim"))
-        nameLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        nameLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.4)
-        nameLabel.sizeToFit()
-        nameLabel.frame.origin = NSPoint(x: curX, y: (rowHeight - nameLabel.frame.height) / 2)
-        addSubview(nameLabel)
-        curX += nameLabel.frame.width + 4
-
+    private func addHighlightDimSlider(_ ov: OverlayView) {
+        beginGroup()
+        addLabel(L("Dim"))
         let stored = UserDefaults.standard.object(forKey: HighlightToolHandler.dimOpacityKey) as? Double
-        let currentVal = editingAnnotation?.dimOpacity ?? CGFloat(stored ?? 0.55)
-        let sliderW: CGFloat = 84
-        let slider = NSSlider(value: Double(currentVal),
-                              minValue: 0.1, maxValue: 0.95,
-                              target: self, action: #selector(highlightDimChanged(_:)))
-        slider.frame = NSRect(x: curX, y: (rowHeight - 20) / 2, width: sliderW, height: 20)
-        slider.isContinuous = true
-        addSubview(slider)
-        curX += sliderW + 4
-
-        let label = NSTextField(labelWithString: "\(Int((currentVal * 100).rounded()))%")
-        label.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-        label.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.6)
-        label.alignment = .right
-        label.frame = NSRect(x: curX, y: (rowHeight - 14) / 2, width: 38, height: 14)
-        label.tag = 993
-        addSubview(label)
-        curX += 38
-
-        return curX
+        let value = editingAnnotation?.dimOpacity ?? CGFloat(stored ?? 0.55)
+        addSlider(value, 0.1...0.95, width: 92, action: #selector(highlightDimChanged(_:))).setAccessibilityLabel(L("Dim"))
+        addValue("\(Int((value * 100).rounded()))%", width: 34, tag: 993)
     }
 
     /// Solid | Dashed border-style toggle for the highlight rect.
-    private func addHighlightBorderSegment(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let seg = NSSegmentedControl()
-        seg.segmentCount = 2
-        seg.trackingMode = .selectOne
-        seg.target = self
-        seg.action = #selector(highlightBorderChanged(_:))
-        seg.tag = 992
-        seg.setImage(Self.lineStyleImage(.solid), forSegment: 0)
-        seg.setImage(Self.lineStyleImage(.dashed), forSegment: 1)
-        seg.setWidth(36, forSegment: 0)
-        seg.setWidth(36, forSegment: 1)
+    private func addHighlightBorderSegment(_ ov: OverlayView) {
+        beginGroup()
         let dashed: Bool
         if let ann = editingAnnotation, ann.tool == .highlight {
             dashed = ann.lineStyle == .dashed
         } else {
             dashed = UserDefaults.standard.object(forKey: HighlightToolHandler.dashedBorderKey) as? Bool ?? true
         }
-        seg.selectedSegment = dashed ? 1 : 0
-        seg.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: 72, height: 22)
-        (seg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-        addSubview(seg)
-        curX += 72
-        return curX
+        addSegments([.init(image: Self.lineStyleImage(.solid)), .init(image: Self.lineStyleImage(.dashed))],
+                    selected: dashed ? 1 : 0, action: #selector(highlightBorderChanged(_:))).tag = 992
     }
 
-    private func addLineStyleSegment(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let seg = NSSegmentedControl()
-        seg.segmentCount = LineStyle.allCases.count
-        seg.trackingMode = .selectOne
-        seg.target = self
-        seg.action = #selector(lineStyleChanged(_:))
-        seg.tag = 979  // tag for finding this segment to disable dashed/dotted when outline is on
-        for (i, style) in LineStyle.allCases.enumerated() {
-            seg.setImage(Self.lineStyleImage(style), forSegment: i)
-            seg.setWidth(36, forSegment: i)
-        }
-        let currentStyle = editingAnnotation?.lineStyle ?? ov.currentLineStyle
-        seg.selectedSegment = currentStyle.rawValue
-        let segW = CGFloat(LineStyle.allCases.count) * 36
-        seg.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: segW, height: 22)
-        (seg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-
-        // Disable dashed/dotted for rect/ellipse when outline is enabled
+    private func addLineStyleSegment(_ ov: OverlayView) {
+        beginGroup()
         let isShapeTool = [AnnotationTool.rectangle, .ellipse].contains(editingAnnotation?.tool ?? ov.currentTool)
-        let hasOutline = editingAnnotation?.outlineColor != nil || (isShapeTool && UserDefaults.standard.bool(forKey: "annotationOutlineEnabled"))
-        if isShapeTool && hasOutline {
-            for (i, style) in LineStyle.allCases.enumerated() {
-                if style != .solid {
-                    seg.setEnabled(false, forSegment: i)
-                }
-            }
-            // Force solid if currently dashed/dotted
-            if currentStyle != .solid {
-                seg.selectedSegment = LineStyle.solid.rawValue
-                if let ann = editingAnnotation {
-                    ann.lineStyle = .solid
-                    ov.cachedCompositedImage = nil
-                } else {
-                    ov.currentLineStyle = .solid
-                }
+        let hasOutline = editingAnnotation?.outlineColor != nil
+            || (isShapeTool && UserDefaults.standard.bool(forKey: "annotationOutlineEnabled"))
+        // Outlined shapes are always solid.
+        let solidOnly = isShapeTool && hasOutline
+        var style = editingAnnotation?.lineStyle ?? ov.currentLineStyle
+        if solidOnly && style != .solid {
+            style = .solid
+            if let ann = editingAnnotation {
+                ann.lineStyle = .solid
+                ov.cachedCompositedImage = nil
+            } else {
+                ov.currentLineStyle = .solid
             }
         }
-
-        addSubview(seg)
-        curX += segW
-        return curX
+        let items = LineStyle.allCases.map { BarSegments.Item(image: Self.lineStyleImage($0), isEnabled: !solidOnly || $0 == .solid) }
+        addSegments(items, selected: style.rawValue, action: #selector(lineStyleChanged(_:)), collapses: true).tag = 979
     }
 
-    private func addArrowStyleSegment(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let seg = NSSegmentedControl()
-        seg.segmentCount = ArrowStyle.allCases.count
-        seg.trackingMode = .selectOne
-        seg.target = self
-        seg.action = #selector(arrowStyleChanged(_:))
-        for (i, style) in ArrowStyle.allCases.enumerated() {
-            seg.setImage(Self.arrowStyleImage(style), forSegment: i)
-            seg.setWidth(30, forSegment: i)
-        }
-        seg.selectedSegment = (editingAnnotation?.arrowStyle ?? ov.currentArrowStyle).rawValue
-        let segW = CGFloat(ArrowStyle.allCases.count) * 30
-        seg.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: segW, height: 22)
-        (seg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-        addSubview(seg)
-        curX += segW
-        return curX
+    private func addArrowStyleSegment(_ ov: OverlayView) {
+        beginGroup(divider: !isCompact)
+        addSegments(ArrowStyle.allCases.map { .init(image: Self.arrowStyleImage($0)) },
+                    selected: (editingAnnotation?.arrowStyle ?? ov.currentArrowStyle).rawValue,
+                    action: #selector(arrowStyleChanged(_:)), collapses: true)
     }
 
-    private func addShapeFillSegment(at x: CGFloat, tool: AnnotationTool, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let isOval = tool == .ellipse
-        let seg = NSSegmentedControl()
-        seg.segmentCount = RectFillStyle.allCases.count
-        seg.trackingMode = .selectOne
-        seg.target = self
-        seg.action = #selector(shapeFillChanged(_:))
-        for (i, style) in RectFillStyle.allCases.enumerated() {
-            seg.setImage(Self.shapeFillImage(style, oval: isOval), forSegment: i)
-            seg.setWidth(30, forSegment: i)
+    private func addArrowFlip(_ ov: OverlayView) {
+        beginGroup(divider: !isCompact)
+        addToggle(L("Flip"), symbol: isCompact ? "arrow.left.arrow.right" : nil,
+                  isOn: editingAnnotation?.arrowReversed ?? ov.arrowReversed) { [weak self, weak ov] isOn in
+            if let ann = self?.editingAnnotation {
+                self?.ensureSnapshot()
+                ann.arrowReversed = isOn
+                ov?.cachedCompositedImage = nil
+            }
+            ov?.arrowReversed = isOn
+            UserDefaults.standard.set(isOn, forKey: "arrowReversed")
+            ov?.needsDisplay = true
         }
-        seg.selectedSegment = (editingAnnotation?.rectFillStyle ?? ov.currentRectFillStyle).rawValue
-        let segW = CGFloat(RectFillStyle.allCases.count) * 30
-        seg.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: segW, height: 22)
-        (seg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-        addSubview(seg)
-        curX += segW
-        return curX
     }
 
-    private func addCensorModeSegment(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let seg = NSSegmentedControl()
-        seg.segmentCount = CensorMode.allCases.count
-        seg.trackingMode = .selectOne
-        seg.target = self
-        seg.action = #selector(censorModeChanged(_:))
-        seg.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        (seg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-        for (i, mode) in CensorMode.allCases.enumerated() {
-            seg.setLabel(L(mode.label), forSegment: i)
-            seg.setWidth(0, forSegment: i)
+    private func addShapeFillSegment(_ tool: AnnotationTool, _ ov: OverlayView) {
+        beginGroup(divider: !isCompact)
+        addSegments(RectFillStyle.allCases.map { .init(image: Self.shapeFillImage($0, oval: tool == .ellipse)) },
+                    selected: (editingAnnotation?.rectFillStyle ?? ov.currentRectFillStyle).rawValue,
+                    action: #selector(shapeFillChanged(_:)), collapses: true)
+    }
+
+    private func addCornerRadiusSlider(_ ov: OverlayView) {
+        beginGroup()
+        if isCompact { addGlyphLabel("app", L("Radius")) } else { addLabel(L("Radius")) }
+        let value = editingAnnotation?.rectCornerRadius ?? ov.currentRectCornerRadius
+        addSlider(value, 0...30, width: 72, action: #selector(cornerRadiusChanged(_:))).setAccessibilityLabel(L("Radius"))
+        addValue("\(Int(value))px", width: 27, tag: 996)
+    }
+
+    private func addPencilOptions(_ ov: OverlayView) {
+        beginGroup()
+        addSegments([L("None"), L("Smooth"), L("Refined")].map { .init(label: $0) },
+                    selected: ov.pencilSmoothMode, action: #selector(pencilSmoothModeChanged(_:)), collapses: true)
+        beginGroup()
+        addToggle(L("Pressure"), isOn: ov.pencilPressureEnabled) { [weak ov] isOn in
+            ov?.pencilPressureEnabled = isOn
+            UserDefaults.standard.set(isOn, forKey: "pencilPressureEnabled")
         }
-        let currentMode: CensorMode
+    }
+
+    private func addSmartMarkerToggle(_ ov: OverlayView) {
+        beginGroup()
+        addToggle(L("Smart"), isOn: ov.smartMarkerEnabled) { [weak ov, weak self] isOn in
+            ov?.smartMarkerEnabled = isOn
+            UserDefaults.standard.set(isOn, forKey: "smartMarkerEnabled")
+            ov?.updateCursorForCurrentTool()
+            ov?.needsDisplay = true
+            // Rebuild to update stroke slider enabled state
+            self?.rebuild(for: .marker)
+            ov?.refreshToolOptionsChip()
+        }
+        // The stroke follows the text height while Smart is on.
+        if ov.smartMarkerEnabled {
+            for control in strokeControls {
+                (control as? NSSlider)?.isEnabled = false
+                control.alphaValue = 0.35
+            }
+        }
+    }
+
+    private func addNumberOptions(_ ov: OverlayView) {
+        beginGroup()
+        addSegments(["1", "I", "A", "a"].map { .init(label: $0) }, selected: ov.currentNumberFormat.rawValue,
+                    action: #selector(numberFormatChanged(_:)))
+        beginGroup()
+        addLabel(L("Start:"))
+        let stepper = NSStepper()
+        stepper.controlSize = .small
+        stepper.minValue = 1
+        stepper.maxValue = 999
+        stepper.integerValue = ov.numberStartAt
+        stepper.target = self
+        stepper.action = #selector(numberStartChanged(_:))
+        stepper.frame.size = NSSize(width: 17, height: 22)
+        addValue(ov.currentNumberFormat.format(ov.numberStartAt), width: 34, tag: 999)
+        add(stepper)
+    }
+
+    private func addTextOptions(_ ov: OverlayView) {
+        let editor = ov.textEditor
+        beginGroup()
+        let font = addPill(editor.fontFamily, chevron: true, toolTip: L("Font"), action: #selector(fontFamilyClicked(_:)))
+        font.frame.size.width = min(130, max(68, font.naturalWidth))
+        beginGroup(divider: false)
+        let bold = NSFont.systemFont(ofSize: 12, weight: .bold)
+        let italic = NSFontManager.shared.convert(NSFont.systemFont(ofSize: 12, weight: .semibold), toHaveTrait: .italicFontMask)
+        for (label, symbol, name, isOn, action, tag) in [
+            ("B", String?.none, L("Bold"), editor.bold, #selector(boldToggled), 980),
+            ("I", nil, L("Italic"), editor.italic, #selector(italicToggled), 981),
+            ("U", "underline", L("Underline"), editor.underline, #selector(underlineToggled), 982),
+            ("S", "strikethrough", L("Strikethrough"), editor.strikethrough, #selector(strikethroughToggled), 983),
+        ] {
+            let button = addPill(label, symbol: symbol, toggles: true, isOn: isOn, quiet: true, tag: tag, gap: 1, action: action)
+            button.titleFont = label == "I" ? italic : bold
+            button.setAccessibilityLabel(name)
+            button.toolTip = name
+            button.frame.size.width = 25
+        }
+        beginGroup()
+        for (symbol, name, alignment) in [("text.alignleft", L("Left"), NSTextAlignment.left), ("text.aligncenter", L("Center"), .center),
+                                          ("text.alignright", L("Right"), .right)] {
+            let button = addPill(name, symbol: symbol, toggles: true, isOn: editor.alignment == alignment, quiet: true,
+                                 tag: alignment.rawValue, gap: 1, action: #selector(alignmentChanged(_:)))
+            button.toolTip = name
+            button.frame.size.width = 25
+        }
+        beginGroup()
+        for (title, action) in [("−", #selector(fontSizeDecreased)), ("+", #selector(fontSizeIncreased))] {
+            let button = addPill(title, action: action)
+            button.titleFont = NSFont.systemFont(ofSize: 14, weight: .medium)
+            button.isContinuous = true
+            (button.cell as? NSButtonCell)?.setPeriodicDelay(0.3, interval: 0.05)
+            button.frame.size.width = 24
+            if title == "−" { addValue("\(Int(editor.fontSize))", width: 26, tag: 998).alignment = .center }
+        }
+        beginGroup()
+        addPill(L("Fill"), toggles: true, isOn: editor.bgEnabled, action: #selector(textBgToggled(_:)))
+        addWell(editor.bgColor, isActive: editor.bgEnabled, tag: 975, action: #selector(textBgColorClicked(_:)))
+        beginGroup(divider: false)
+        addPill(L("Outline"), toggles: true, isOn: editor.outlineEnabled, action: #selector(textOutlineToggled(_:)))
+        addWell(editor.outlineColor, isActive: editor.outlineEnabled, tag: 976, action: #selector(textOutlineColorClicked(_:)))
+        beginGroup(divider: false)
+        addPill(L("Stroke"), toggles: true, isOn: editor.glyphStrokeEnabled, action: #selector(textGlyphStrokeToggled(_:)))
+        addWell(editor.glyphStrokeColor, isActive: editor.glyphStrokeEnabled, tag: 977, action: #selector(textGlyphStrokeColorClicked(_:)))
+    }
+
+    private func addMeasureOptions(_ ov: OverlayView) {
+        beginGroup()
+        addSegments([.init(label: "px"), .init(label: "pt")], selected: ov.currentMeasureInPoints ? 1 : 0, action: #selector(measureUnitChanged(_:)))
+        beginGroup()
+        addToggle(L("Limit to selection"), isOn: ov.currentMeasureClampToSelection) { [weak ov] isOn in
+            ov?.currentMeasureClampToSelection = isOn
+            UserDefaults.standard.set(isOn, forKey: "measureClampToSelection")
+        }
+        beginGroup(divider: false)
+        addLabel(L("Hold 1 auto-vertical  ·  Hold 2 auto-horizontal")).textColor = ToolbarLayout.iconColor.withAlphaComponent(0.4)
+    }
+
+    private func addStampOptions(_ ov: OverlayView) {
+        // Size slider — sets the default placement size; resizes the selected stamp when
+        // editing. Skipped for capture stamps ("Add Capture" images), which are usually far
+        // larger than the slider range — those resize via their handles instead.
+        if editingAnnotation?.isCaptureStamp != true {
+            beginGroup()
+            if !isCompact { addLabel(L("Size")) }
+            let size: CGFloat
+            if let ann = editingAnnotation, ann.tool == .stamp {
+                size = max(ann.boundingRect.width, ann.boundingRect.height)
+            } else {
+                size = ov.currentStampSize
+            }
+            let slider = addSlider(size, 16...256, width: 80, action: #selector(stampSizeChanged(_:)))
+            slider.setAccessibilityLabel(L("Size"))
+            slider.toolTip = L("Size")
+            addValue("\(Int(size))px", width: 36, tag: 989)
+        }
+        for (index, emoji) in StampEmojis.common.enumerated() {
+            // Short runs, so the emoji wrap in narrow windows.
+            if index % 4 == 0 { beginGroup(divider: index == 0, gap: 0) }
+            let button = addPill(emoji, quiet: true, gap: 0, action: #selector(quickEmojiClicked(_:)))
+            button.titleFont = NSFont.systemFont(ofSize: 16)
+            button.frame.size = NSSize(width: 26, height: 26)
+        }
+        beginGroup()
+        addPill(L("More Emojis"), symbol: "face.smiling", toolTip: L("More Emojis"), action: #selector(moreEmojisClicked(_:)))
+        addPill(L("Load Image"), symbol: "photo", toolTip: L("Load Image"), action: #selector(loadImageClicked))
+    }
+
+    private func addRedactOptions(_ ov: OverlayView) {
+        beginGroup()
+        let mode: CensorMode
         if let ann = editingAnnotation, ann.tool == .pixelate || ann.tool == .blur {
-            currentMode = ann.censorMode
+            mode = ann.censorMode
         } else {
-            currentMode = CensorMode(rawValue: UserDefaults.standard.integer(forKey: "censorMode")) ?? .pixelate
+            mode = CensorMode(rawValue: UserDefaults.standard.integer(forKey: "censorMode")) ?? .pixelate
         }
-        seg.selectedSegment = currentMode.rawValue
-        seg.sizeToFit()
-        seg.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: seg.frame.width, height: 22)
-        addSubview(seg)
-        curX += seg.frame.width
-        return curX
+        addSegments(CensorMode.allCases.map { .init(label: L($0.label)) }, selected: mode.rawValue,
+                    action: #selector(censorModeChanged(_:)), collapses: true)
+        beginGroup()
+        if !isCompact { addLabel(L("Draw:")) }
+        addSegments([.init(label: L("All")), .init(label: L("Text Only"))],
+                    selected: UserDefaults.standard.bool(forKey: "censorTextOnly") ? 1 : 0, action: #selector(drawModeChanged(_:)))
+        beginGroup()
+        addLabel(L("Auto:"))
+        addPill(L("All Text"), action: #selector(redactAllTextClicked))
+        addPill(L("PII"), action: #selector(redactPIIClicked))
+        let types = addPill("", chevron: true, gap: 1, action: #selector(redactTypesClicked(_:)))
+        types.frame.size.width = 18
+        types.setAccessibilityLabel("\(L("PII")) \(L("Options"))")
+        types.toolTip = L("Options")
+        beginGroup(divider: false)
+        addPill(L("Faces"), action: #selector(redactFacesClicked))
+        addPill(L("People"), action: #selector(redactPeopleClicked))
     }
 
-    /// Add a uniform redact action button using NSSegmentedControl for consistent sizing.
-    /// If `dropdownAction` is provided, adds a second narrow segment with a ▾ arrow.
-    private func addRedactButton(at x: CGFloat, title: String, action: Selector,
-                                  font: NSFont, height: CGFloat, y: CGFloat,
-                                  dropdownAction: Selector? = nil) -> CGFloat {
-        var curX = x
-        let seg = NSSegmentedControl()
-        seg.trackingMode = .momentary
-        seg.font = font
-        (seg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-
-        if dropdownAction != nil {
-            seg.segmentCount = 2
-            seg.setLabel(title, forSegment: 0)
-            seg.setLabel("▾", forSegment: 1)
-            seg.setWidth(0, forSegment: 0)
-            seg.setWidth(18, forSegment: 1)
-            seg.target = self
-            seg.action = #selector(piiSegmentClicked(_:))
-        } else {
-            seg.segmentCount = 1
-            seg.setLabel(title, forSegment: 0)
-            seg.setWidth(0, forSegment: 0)
-            seg.target = self
-            seg.action = action
+    private func addBeautifyOptions(_ ov: OverlayView) {
+        let isSnap = ov.selectionIsWindowSnap
+        let isOn = ov.beautifyEnabled
+        // The effect's switch comes first, so its state and the way out are immediately visible.
+        beginGroup()
+        addPill(L("Beautify"), toggles: true, isOn: isOn, action: #selector(beautifyToggleChanged(_:)))
+        let background = addPill(L("Gradient Style"), chevron: true, tag: 995, toolTip: L("Gradient Style"), action: #selector(beautifyGradientClicked(_:)))
+        background.preview = Self.gradientSwatchImage(styleIndex: ov.beautifyStyleIndex, size: 18)
+        background.isEnabled = isOn
+        background.frame.size.width = background.naturalWidth
+        // Window frame or rounded corners — snapped windows always keep their own chrome.
+        if !isSnap {
+            beginGroup()
+            addSegments([.init(image: Self.beautifyModeImage(window: true)), .init(image: Self.beautifyModeImage(window: false), toolTip: L("Rounded"))],
+                        selected: ov.beautifyMode == .window ? 0 : 1, action: #selector(beautifyModeChanged(_:))).isEnabled = isOn
         }
-
-        seg.sizeToFit()
-        seg.frame = NSRect(x: curX, y: y, width: seg.frame.width, height: height)
-        addSubview(seg)
-        curX += seg.frame.width + 4
-        return curX
-    }
-
-    @objc private func piiSegmentClicked(_ sender: NSSegmentedControl) {
-        if sender.selectedSegment == 0 {
-            redactPIIClicked()
-        } else {
-            redactTypesClicked(sender)
+        func slider(_ title: String, _ value: CGFloat, _ range: ClosedRange<Double>, _ action: Selector, divider: Bool = false) {
+            beginGroup(divider: divider)
+            let label = addLabel(title)
+            label.alphaValue = isOn ? 1 : 0.4
+            let slider = addSlider(value, range, width: 66, action: action)
+            slider.isEnabled = isOn
+            slider.setAccessibilityLabel(title)
         }
+        slider(L("Padding"), ov.beautifyPadding, 16...96, #selector(beautifyPaddingChanged(_:)), divider: true)
+        // Hidden for snapped windows: native corners are baked in.
+        if !isSnap { slider(L("Radius"), ov.beautifyCornerRadius, 0...30, #selector(beautifyCornerChanged(_:))) }
+        slider(L("Shadow"), ov.beautifyShadowRadius, 0...100, #selector(beautifyShadowChanged(_:)))
+        // Only custom image backgrounds can be blurred.
+        if ov.beautifyStyleIndex == -1 { slider(L("Blur"), ov.beautifyBackgroundBlur, 0...50, #selector(beautifyBlurChanged(_:))) }
     }
 
     // MARK: - Segment preview images
+
+    private static func beautifyModeImage(window: Bool) -> NSImage {
+        NSImage(size: NSSize(width: 20, height: 16), flipped: false) { _ in
+            let shape = NSRect(x: 2.5, y: 2, width: 15, height: 12)
+            let outline = NSBezierPath(roundedRect: shape, xRadius: window ? 2 : 4, yRadius: window ? 2 : 4)
+            outline.lineWidth = 1.4
+            NSColor.black.setStroke()
+            outline.stroke()
+            if window {
+                NSColor.black.setFill()
+                NSRect(x: shape.minX, y: shape.maxY - 3.6, width: shape.width, height: 1.2).fill()
+            }
+            return true
+        }
+    }
 
     private static func lineStyleImage(_ style: LineStyle) -> NSImage {
         let size = NSSize(width: 28, height: 16)
@@ -896,595 +966,10 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         }
     }
 
-    private func addCornerRadiusSlider(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let label = NSTextField(labelWithString: L("Radius"))
-        label.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        label.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.4)
-        label.sizeToFit()
-        label.frame.origin = NSPoint(x: curX, y: (rowHeight - label.frame.height) / 2)
-        addSubview(label)
-        curX += label.frame.width + 4
-
-        let radiusVal = editingAnnotation?.rectCornerRadius ?? ov.currentRectCornerRadius
-        let slider = NSSlider(value: Double(radiusVal),
-                              minValue: 0, maxValue: 30,
-                              target: self, action: #selector(cornerRadiusChanged(_:)))
-        slider.frame = NSRect(x: curX, y: (rowHeight - 20) / 2, width: 80, height: 20)
-        slider.isContinuous = true
-        addSubview(slider)
-        curX += 80 + 4
-
-        let valLabel = NSTextField(labelWithString: "\(Int(radiusVal))px")
-        valLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-        valLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.6)
-        valLabel.alignment = .right
-        valLabel.frame = NSRect(x: curX, y: (rowHeight - 14) / 2, width: 28, height: 14)
-        valLabel.tag = 996  // corner radius value label
-        addSubview(valLabel)
-        curX += 28
-
-        return curX
-    }
-
-    private func addToggle(at x: CGFloat, title: String, isOn: Bool, action: @escaping (Bool) -> Void) -> CGFloat {
-        var curX = x
-        let btn = NSButton(checkboxWithTitle: title, target: nil, action: nil)
-        btn.state = isOn ? .on : .off
-        btn.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        btn.contentTintColor = ToolbarLayout.iconColor.withAlphaComponent(0.7)
-        // Force white text regardless of system appearance (toolbar is always dark)
-        if let cell = btn.cell as? NSButtonCell {
-            let attrTitle = NSAttributedString(string: title, attributes: [
-                .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(0.7),
-                .font: NSFont.systemFont(ofSize: 10, weight: .medium)
-            ])
-            cell.attributedTitle = attrTitle
-        }
-        btn.sizeToFit()
-        btn.frame.origin = NSPoint(x: curX, y: (rowHeight - btn.frame.height) / 2)
-        let handler = ToggleHandler(action: action)
-        btn.target = handler
-        btn.action = #selector(ToggleHandler.toggled(_:))
-        objc_setAssociatedObject(btn, "handler", handler, .OBJC_ASSOCIATION_RETAIN)
-        addSubview(btn)
-        curX += btn.frame.width + 8
-        return curX
-    }
-
-    private func addNumberOptions(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let formats = ["1", "I", "A", "a"]
-        let seg = NSSegmentedControl(labels: formats, trackingMode: .selectOne,
-                                     target: self, action: #selector(numberFormatChanged(_:)))
-        seg.selectedSegment = ov.currentNumberFormat.rawValue
-        seg.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: 100, height: 22)
-        (seg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-        addSubview(seg)
-        curX += 100
-
-        curX = addSeparator(at: curX)
-
-        let startLabel = NSTextField(labelWithString: L("Start:"))
-        startLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        startLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.4)
-        startLabel.sizeToFit()
-        startLabel.frame.origin = NSPoint(x: curX, y: (rowHeight - startLabel.frame.height) / 2)
-        addSubview(startLabel)
-        curX += startLabel.frame.width + 4
-
-        let stepper = NSStepper()
-        stepper.minValue = 1
-        stepper.maxValue = 999
-        stepper.integerValue = ov.numberStartAt
-        stepper.target = self
-        stepper.action = #selector(numberStartChanged(_:))
-        stepper.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: 19, height: 22)
-        addSubview(stepper)
-
-        let valLabel = NSTextField(labelWithString: ov.currentNumberFormat.format(ov.numberStartAt))
-        valLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        valLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.85)
-        valLabel.tag = 999  // tag for finding later
-        valLabel.sizeToFit()
-        valLabel.frame.origin = NSPoint(x: curX + 22, y: (rowHeight - valLabel.frame.height) / 2)
-        addSubview(valLabel)
-        curX += 50
-
-        return curX
-    }
-
-    private func addTextOptions(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-
-        // Font family dropdown
-        let displayName = ov.textEditor.fontFamily == "System" ? "System" : ov.textEditor.fontFamily
-        let fontBtn = NSButton(title: "\(displayName) ▾", target: self, action: #selector(fontFamilyClicked(_:)))
-        fontBtn.bezelStyle = .recessed
-        fontBtn.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        fontBtn.attributedTitle = NSAttributedString(string: "\(displayName) ▾", attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-            .baselineOffset: 0.5,
-        ])
-        fontBtn.sizeToFit()
-        fontBtn.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: max(65, fontBtn.frame.width + 8), height: 22)
-        addSubview(fontBtn)
-        curX += fontBtn.frame.width + 6
-
-        // Bold / Italic / Underline / Strikethrough
-        let textStyles: [(String, String, Bool, Selector, Int)] = [
-            ("bold", "B", ov.textEditor.bold, #selector(boldToggled), 980),
-            ("italic", "I", ov.textEditor.italic, #selector(italicToggled), 981),
-            ("underline", "U", ov.textEditor.underline, #selector(underlineToggled), 982),
-            ("strikethrough", "S", ov.textEditor.strikethrough, #selector(strikethroughToggled), 983),
-        ]
-        for (_, label, isOn, sel, tag) in textStyles {
-            let btn = NSButton(title: label, target: self, action: sel)
-            btn.bezelStyle = .smallSquare
-            btn.isBordered = false
-            btn.wantsLayer = true
-            btn.tag = tag
-            btn.layer?.cornerRadius = 4
-            btn.layer?.backgroundColor = isOn ? ToolbarLayout.accentColor.withAlphaComponent(0.85).cgColor : nil
-            btn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-            btn.attributedTitle = NSAttributedString(string: label, attributes: [
-                .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(isOn ? 1.0 : 0.6),
-                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-            ])
-            btn.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: 26, height: 22)
-            addSubview(btn)
-            curX += 28
-        }
-
-        curX = addSeparator(at: curX)
-
-        // Alignment buttons
-        let alignments: [(String, NSTextAlignment)] = [
-            ("text.alignleft", .left), ("text.aligncenter", .center), ("text.alignright", .right)
-        ]
-        for (symbol, alignment) in alignments {
-            let btn = NSButton()
-            btn.bezelStyle = .recessed
-            btn.isBordered = false
-            btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
-            btn.state = ov.textEditor.alignment == alignment ? .on : .off
-            btn.setButtonType(.toggle)
-            btn.tag = alignment.rawValue
-            btn.target = self
-            btn.action = #selector(alignmentChanged(_:))
-            btn.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: 26, height: 22)
-            addSubview(btn)
-            curX += 28
-        }
-
-        curX = addSeparator(at: curX)
-
-        // Font size −/+
-        let minusBtn = NSButton(title: "−", target: self, action: #selector(fontSizeDecreased))
-        minusBtn.bezelStyle = .recessed
-        minusBtn.font = NSFont.systemFont(ofSize: 14, weight: .medium)
-        minusBtn.isContinuous = true
-        (minusBtn.cell as? NSButtonCell)?.setPeriodicDelay(0.3, interval: 0.05)
-        minusBtn.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: 20, height: 22)
-        addSubview(minusBtn)
-        curX += 20
-
-        let sizeLabel = NSTextField(labelWithString: "\(Int(ov.textEditor.fontSize))")
-        sizeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-        sizeLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.7)
-        sizeLabel.alignment = .center
-        sizeLabel.tag = 998
-        sizeLabel.frame = NSRect(x: curX, y: (rowHeight - 14) / 2, width: 26, height: 14)
-        addSubview(sizeLabel)
-        curX += 26
-
-        let plusBtn = NSButton(title: "+", target: self, action: #selector(fontSizeIncreased))
-        plusBtn.bezelStyle = .recessed
-        plusBtn.font = NSFont.systemFont(ofSize: 14, weight: .medium)
-        plusBtn.isContinuous = true
-        (plusBtn.cell as? NSButtonCell)?.setPeriodicDelay(0.3, interval: 0.05)
-        plusBtn.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: 20, height: 22)
-        addSubview(plusBtn)
-        curX += 24
-
-        curX = addSeparator(at: curX)
-
-        // Fill: clickable label (toggles on/off) + color swatch (opens color picker)
-        let fillSwatchSize: CGFloat = 18
-        let fillLabelBtn = NSButton(title: L("Fill"), target: self, action: #selector(textBgToggled(_:)))
-        fillLabelBtn.bezelStyle = .recessed
-        fillLabelBtn.setButtonType(.toggle)
-        fillLabelBtn.state = ov.textEditor.bgEnabled ? .on : .off
-        fillLabelBtn.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        fillLabelBtn.attributedTitle = NSAttributedString(string: L("Fill"), attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-            .baselineOffset: 0.5,
-        ])
-        fillLabelBtn.sizeToFit()
-        fillLabelBtn.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: max(30, fillLabelBtn.frame.width), height: 22)
-        addSubview(fillLabelBtn)
-        curX += fillLabelBtn.frame.width + 2
-
-        let fillSwatch = NSButton(frame: NSRect(x: curX, y: (rowHeight - fillSwatchSize) / 2, width: fillSwatchSize, height: fillSwatchSize))
-        fillSwatch.title = ""
-        fillSwatch.isBordered = false
-        fillSwatch.wantsLayer = true
-        fillSwatch.layer?.backgroundColor = ov.textEditor.bgColor.cgColor
-        fillSwatch.layer?.cornerRadius = 3
-        fillSwatch.layer?.borderWidth = 1.5
-        fillSwatch.layer?.borderColor = ToolbarLayout.iconColor.withAlphaComponent(0.4).cgColor
-        fillSwatch.layer?.opacity = ov.textEditor.bgEnabled ? 1.0 : 0.3
-        fillSwatch.tag = 975
-        fillSwatch.target = self
-        fillSwatch.action = #selector(textBgColorClicked(_:))
-        addSubview(fillSwatch)
-        curX += fillSwatchSize + 6
-
-        // Outline: clickable label (toggles on/off) + color swatch (opens color picker)
-        let outlineLabelBtn = NSButton(title: L("Outline"), target: self, action: #selector(textOutlineToggled(_:)))
-        outlineLabelBtn.bezelStyle = .recessed
-        outlineLabelBtn.setButtonType(.toggle)
-        outlineLabelBtn.state = ov.textEditor.outlineEnabled ? .on : .off
-        outlineLabelBtn.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        outlineLabelBtn.attributedTitle = NSAttributedString(string: L("Outline"), attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-            .baselineOffset: 0.5,
-        ])
-        outlineLabelBtn.sizeToFit()
-        outlineLabelBtn.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: max(50, outlineLabelBtn.frame.width), height: 22)
-        addSubview(outlineLabelBtn)
-        curX += outlineLabelBtn.frame.width + 2
-
-        let outlineSwatch = NSButton(frame: NSRect(x: curX, y: (rowHeight - fillSwatchSize) / 2, width: fillSwatchSize, height: fillSwatchSize))
-        outlineSwatch.title = ""
-        outlineSwatch.isBordered = false
-        outlineSwatch.wantsLayer = true
-        outlineSwatch.layer?.backgroundColor = ov.textEditor.outlineColor.cgColor
-        outlineSwatch.layer?.cornerRadius = 3
-        outlineSwatch.layer?.borderWidth = 1.5
-        outlineSwatch.layer?.borderColor = ToolbarLayout.iconColor.withAlphaComponent(0.4).cgColor
-        outlineSwatch.layer?.opacity = ov.textEditor.outlineEnabled ? 1.0 : 0.3
-        outlineSwatch.tag = 976
-        outlineSwatch.target = self
-        outlineSwatch.action = #selector(textOutlineColorClicked(_:))
-        addSubview(outlineSwatch)
-        curX += fillSwatchSize + 6
-
-        // Stroke (per-glyph): clickable label (toggles on/off) + color swatch
-        let strokeLabelBtn = NSButton(title: L("Stroke"), target: self, action: #selector(textGlyphStrokeToggled(_:)))
-        strokeLabelBtn.bezelStyle = .recessed
-        strokeLabelBtn.setButtonType(.toggle)
-        strokeLabelBtn.state = ov.textEditor.glyphStrokeEnabled ? .on : .off
-        strokeLabelBtn.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        strokeLabelBtn.attributedTitle = NSAttributedString(string: L("Stroke"), attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-            .baselineOffset: 0.5,
-        ])
-        strokeLabelBtn.sizeToFit()
-        strokeLabelBtn.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: max(46, strokeLabelBtn.frame.width), height: 22)
-        addSubview(strokeLabelBtn)
-        curX += strokeLabelBtn.frame.width + 2
-
-        let strokeSwatch = NSButton(frame: NSRect(x: curX, y: (rowHeight - fillSwatchSize) / 2, width: fillSwatchSize, height: fillSwatchSize))
-        strokeSwatch.title = ""
-        strokeSwatch.isBordered = false
-        strokeSwatch.wantsLayer = true
-        strokeSwatch.layer?.backgroundColor = ov.textEditor.glyphStrokeColor.cgColor
-        strokeSwatch.layer?.cornerRadius = 3
-        strokeSwatch.layer?.borderWidth = 1.5
-        strokeSwatch.layer?.borderColor = ToolbarLayout.iconColor.withAlphaComponent(0.4).cgColor
-        strokeSwatch.layer?.opacity = ov.textEditor.glyphStrokeEnabled ? 1.0 : 0.3
-        strokeSwatch.tag = 977
-        strokeSwatch.target = self
-        strokeSwatch.action = #selector(textGlyphStrokeColorClicked(_:))
-        addSubview(strokeSwatch)
-        curX += fillSwatchSize
-
-        // Cancel / Confirm — only when actively editing text, right-aligned
-        if ov.textEditor.isEditing {
-            curX = addSeparator(at: curX)
-            let cancelBtn = NSButton(title: "✕", target: self, action: #selector(textCancelClicked))
-            cancelBtn.bezelStyle = .smallSquare
-            cancelBtn.isBordered = false
-            cancelBtn.wantsLayer = true
-            cancelBtn.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.8).cgColor
-            cancelBtn.layer?.cornerRadius = 4
-            cancelBtn.font = NSFont.systemFont(ofSize: 11, weight: .bold)
-            cancelBtn.attributedTitle = NSAttributedString(string: "✕", attributes: [
-                .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 11, weight: .bold)])
-            cancelBtn.frame = NSRect(x: 0, y: (rowHeight - 22) / 2, width: 28, height: 22)
-            cancelBtn.tag = 990
-            addSubview(cancelBtn)
-
-            let confirmBtn = NSButton(title: "✓", target: self, action: #selector(textConfirmClicked))
-            confirmBtn.bezelStyle = .smallSquare
-            confirmBtn.isBordered = false
-            confirmBtn.wantsLayer = true
-            confirmBtn.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.8).cgColor
-            confirmBtn.layer?.cornerRadius = 4
-            confirmBtn.font = NSFont.systemFont(ofSize: 12, weight: .bold)
-            confirmBtn.attributedTitle = NSAttributedString(string: "✓", attributes: [
-                .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12, weight: .bold)])
-            confirmBtn.frame = NSRect(x: 0, y: (rowHeight - 22) / 2, width: 28, height: 22)
-            confirmBtn.tag = 991
-            addSubview(confirmBtn)
-
-            curX += 68  // reserve space for right-aligned buttons
-        }
-        return curX
-    }
-
-    private func addMeasureToggle(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let seg = NSSegmentedControl(labels: ["px", "pt"], trackingMode: .selectOne,
-                                     target: self, action: #selector(measureUnitChanged(_:)))
-        seg.selectedSegment = ov.currentMeasureInPoints ? 1 : 0
-        seg.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: 60, height: 22)
-        (seg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-        addSubview(seg)
-        curX += 72
-
-        curX = addToggle(at: curX, title: L("Limit to selection"), isOn: ov.currentMeasureClampToSelection) { [weak ov] isOn in
-            ov?.currentMeasureClampToSelection = isOn
-            UserDefaults.standard.set(isOn, forKey: "measureClampToSelection")
-        }
-
-        // Hint
-        curX = addHintLabel(at: curX, text: L("Hold 1 auto-vertical  ·  Hold 2 auto-horizontal"))
-        return curX
-    }
-
-    private func addStampOptions(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-
-        // Size slider — sets the default placement size; resizes the selected stamp when
-        // editing. Skipped for capture stamps ("Add Capture" images), which are usually far
-        // larger than the slider range — those resize via their handles instead.
-        if editingAnnotation?.isCaptureStamp != true {
-            let sizeLabel = NSTextField(labelWithString: L("Size"))
-            sizeLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-            sizeLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.4)
-            sizeLabel.sizeToFit()
-            sizeLabel.frame.origin = NSPoint(x: curX, y: (rowHeight - sizeLabel.frame.height) / 2)
-            addSubview(sizeLabel)
-            curX += sizeLabel.frame.width + 4
-
-            let currentSize: CGFloat
-            if let ann = editingAnnotation, ann.tool == .stamp {
-                currentSize = max(ann.boundingRect.width, ann.boundingRect.height)
-            } else {
-                currentSize = ov.currentStampSize
-            }
-            let sizeSlider = NSSlider(value: Double(currentSize), minValue: 16, maxValue: 256,
-                                      target: self, action: #selector(stampSizeChanged(_:)))
-            sizeSlider.frame = NSRect(x: curX, y: (rowHeight - 20) / 2, width: 80, height: 20)
-            sizeSlider.isContinuous = true
-            addSubview(sizeSlider)
-            curX += 80 + 4
-
-            let sizeValLabel = NSTextField(labelWithString: "\(Int(currentSize))px")
-            sizeValLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-            sizeValLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.6)
-            sizeValLabel.alignment = .right
-            sizeValLabel.frame = NSRect(x: curX, y: (rowHeight - 14) / 2, width: 34, height: 14)
-            sizeValLabel.tag = 989  // stamp size value label
-            addSubview(sizeValLabel)
-            curX += 34
-
-            curX = addSeparator(at: curX)
-        }
-
-        // Quick emoji buttons
-        for emoji in StampEmojis.common {
-            let btn = NSButton(title: emoji, target: self, action: #selector(quickEmojiClicked(_:)))
-            btn.bezelStyle = .recessed
-            btn.isBordered = false
-            btn.font = NSFont.systemFont(ofSize: 18)
-            btn.frame = NSRect(x: curX, y: (rowHeight - 26) / 2, width: 26, height: 26)
-            addSubview(btn)
-            curX += 26
-        }
-        curX += 4
-
-        curX = addSeparator(at: curX)
-
-        let moreBtn = NSButton()
-        moreBtn.bezelStyle = .recessed
-        moreBtn.isBordered = false
-        moreBtn.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: L("More Emojis"))?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-        moreBtn.toolTip = L("More Emojis")
-        moreBtn.target = self
-        moreBtn.action = #selector(moreEmojisClicked(_:))
-        moreBtn.frame = NSRect(x: curX, y: (rowHeight - 26) / 2, width: 28, height: 26)
-        addSubview(moreBtn)
-        moreBtn.contentTintColor = ToolbarLayout.iconColor  // after addSubview to override auto-tint
-        curX += 30
-
-        let loadBtn = NSButton()
-        loadBtn.bezelStyle = .recessed
-        loadBtn.isBordered = false
-        loadBtn.image = NSImage(systemSymbolName: "photo", accessibilityDescription: L("Load Image"))?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-        loadBtn.toolTip = L("Load Image")
-        loadBtn.target = self
-        loadBtn.action = #selector(loadImageClicked)
-        loadBtn.frame = NSRect(x: curX, y: (rowHeight - 26) / 2, width: 28, height: 26)
-        addSubview(loadBtn)
-        loadBtn.contentTintColor = ToolbarLayout.iconColor  // after addSubview to override auto-tint
-        curX += 30
-
-        return curX
-    }
-
-    private func addRedactOptions(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-
-        // — Draw mode: All / Text Only segmented control —
-        let drawLabel = NSTextField(labelWithString: L("Draw:"))
-        drawLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        drawLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.4)
-        drawLabel.sizeToFit()
-        drawLabel.frame.origin = NSPoint(x: curX, y: (rowHeight - drawLabel.frame.height) / 2)
-        addSubview(drawLabel)
-        curX += drawLabel.frame.width + 4
-
-        let textOnly = UserDefaults.standard.bool(forKey: "censorTextOnly")
-        let drawSeg = NSSegmentedControl(labels: [L("All"), L("Text Only")], trackingMode: .selectOne,
-                                          target: self, action: #selector(drawModeChanged(_:)))
-        drawSeg.selectedSegment = textOnly ? 1 : 0
-        drawSeg.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        (drawSeg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-        drawSeg.sizeToFit()
-        drawSeg.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: drawSeg.frame.width, height: 22)
-        addSubview(drawSeg)
-        curX += drawSeg.frame.width + 4
-
-        curX = addSeparator(at: curX)
-
-        // — Auto-detect buttons —
-        let autoLabel = NSTextField(labelWithString: L("Auto:"))
-        autoLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        autoLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.4)
-        autoLabel.sizeToFit()
-        autoLabel.frame.origin = NSPoint(x: curX, y: (rowHeight - autoLabel.frame.height) / 2)
-        addSubview(autoLabel)
-        curX += autoLabel.frame.width + 4
-
-        let btnH: CGFloat = 22
-        let btnFont = NSFont.systemFont(ofSize: 10, weight: .medium)
-        let btnY = (rowHeight - btnH) / 2
-
-        curX = addRedactButton(at: curX, title: L("All Text"), action: #selector(redactAllTextClicked),
-                               font: btnFont, height: btnH, y: btnY)
-
-        // PII button with dropdown arrow for type selection
-        curX = addRedactButton(at: curX, title: L("PII"), action: #selector(redactPIIClicked),
-                               font: btnFont, height: btnH, y: btnY,
-                               dropdownAction: #selector(redactTypesClicked(_:)))
-
-        curX = addRedactButton(at: curX, title: L("Faces"), action: #selector(redactFacesClicked),
-                               font: btnFont, height: btnH, y: btnY)
-
-        curX = addRedactButton(at: curX, title: L("People"), action: #selector(redactPeopleClicked),
-                               font: btnFont, height: btnH, y: btnY)
-
-        return curX
-    }
-
-    private func addBeautifyOptions(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let isSnap = ov.selectionIsWindowSnap
-        let controlsEnabled = ov.beautifyEnabled
-
-        // Keep the effect switch first so its enabled state and escape hatch are immediately visible.
-        let toggleBtn = NSButton(
-            checkboxWithTitle: L("Beautify"), target: self,
-            action: #selector(beautifyToggleChanged(_:)))
-        toggleBtn.state = controlsEnabled ? .on : .off
-        toggleBtn.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        if let cell = toggleBtn.cell as? NSButtonCell {
-            cell.attributedTitle = NSAttributedString(string: L("Beautify"), attributes: [
-                .foregroundColor: ToolbarLayout.iconColor.withAlphaComponent(0.85),
-                .font: NSFont.systemFont(ofSize: 10, weight: .medium)
-            ])
-        }
-        toggleBtn.sizeToFit()
-        toggleBtn.frame.origin = NSPoint(
-            x: curX, y: (rowHeight - toggleBtn.frame.height) / 2)
-        addSubview(toggleBtn)
-        curX += toggleBtn.frame.width + 4
-
-        curX = addSeparator(at: curX)
-
-        // Mode toggle: Window / Rounded — hidden for snapped windows (always uses native chrome)
-        if !isSnap {
-            let modeSeg = NSSegmentedControl(labels: ["W", "R"], trackingMode: .selectOne,
-                                             target: self, action: #selector(beautifyModeChanged(_:)))
-            modeSeg.selectedSegment = ov.beautifyMode == .window ? 0 : 1
-            modeSeg.isEnabled = controlsEnabled
-            modeSeg.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: 56, height: 22)
-            (modeSeg.cell as? NSSegmentedCell)?.segmentStyle = .roundRect
-            addSubview(modeSeg)
-            curX += 56
-
-            curX = addSeparator(at: curX)
-        }
-
-        // Padding slider
-        curX = addBeautifySlider(at: curX, label: L("Padding"), value: ov.beautifyPadding, min: 16, max: 96, isEnabled: controlsEnabled, action: #selector(beautifyPaddingChanged(_:)))
-
-        // Corner radius slider — hidden for snapped windows (native corners are baked in)
-        if !isSnap {
-            curX = addBeautifySlider(at: curX, label: L("Radius"), value: ov.beautifyCornerRadius, min: 0, max: 30, isEnabled: controlsEnabled, action: #selector(beautifyCornerChanged(_:)))
-        }
-
-        // Shadow slider
-        curX = addBeautifySlider(at: curX, label: L("Shadow"), value: ov.beautifyShadowRadius, min: 0, max: 100, isEnabled: controlsEnabled, action: #selector(beautifyShadowChanged(_:)))
-
-        // Blur slider — only shown for custom image backgrounds
-        if ov.beautifyStyleIndex == -1 {
-            curX = addBeautifySlider(at: curX, label: L("Blur"), value: ov.beautifyBackgroundBlur, min: 0, max: 50, isEnabled: controlsEnabled, action: #selector(beautifyBlurChanged(_:)))
-        }
-
-        curX = addSeparator(at: curX)
-
-        // Gradient style picker — swatch preview + dropdown arrow
-        curX += 2
-        let swatchSize: CGFloat = 22
-        let swatchBtn = NSButton(frame: NSRect(x: curX, y: (rowHeight - swatchSize) / 2, width: swatchSize, height: swatchSize))
-        swatchBtn.bezelStyle = .recessed
-        swatchBtn.isBordered = false
-        swatchBtn.image = Self.gradientSwatchImage(styleIndex: ov.beautifyStyleIndex, size: swatchSize)
-        swatchBtn.imageScaling = .scaleProportionallyUpOrDown
-        swatchBtn.target = self
-        swatchBtn.action = #selector(beautifyGradientClicked(_:))
-        swatchBtn.isEnabled = controlsEnabled
-        swatchBtn.toolTip = L("Gradient Style")
-        swatchBtn.tag = 995
-        addSubview(swatchBtn)
-        curX += swatchSize + 2
-
-        let arrowBtn = NSButton(frame: NSRect(x: curX, y: (rowHeight - 16) / 2, width: 14, height: 16))
-        arrowBtn.bezelStyle = .recessed
-        arrowBtn.isBordered = false
-        arrowBtn.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
-        arrowBtn.target = self
-        arrowBtn.action = #selector(beautifyGradientClicked(_:))
-        arrowBtn.isEnabled = controlsEnabled
-        addSubview(arrowBtn)
-        arrowBtn.contentTintColor = ToolbarLayout.iconColor.withAlphaComponent(0.6)
-        curX += 18
-
-        return curX
-    }
-
-    private func addBeautifySlider(at x: CGFloat, label: String, value: CGFloat, min: CGFloat, max: CGFloat, isEnabled: Bool, action: Selector) -> CGFloat {
-        var curX = x
-        let lbl = NSTextField(labelWithString: label)
-        lbl.font = NSFont.systemFont(ofSize: 9, weight: .medium)
-        lbl.textColor = ToolbarLayout.iconColor.withAlphaComponent(isEnabled ? 0.5 : 0.22)
-        lbl.sizeToFit()
-        lbl.frame.origin = NSPoint(x: curX, y: (rowHeight - lbl.frame.height) / 2)
-        addSubview(lbl)
-        curX += lbl.frame.width + 3
-
-        let slider = NSSlider(value: Double(value), minValue: Double(min), maxValue: Double(max),
-                              target: self, action: action)
-        slider.isEnabled = isEnabled
-        slider.frame = NSRect(x: curX, y: (rowHeight - 18) / 2, width: 60, height: 18)
-        slider.isContinuous = true
-        addSubview(slider)
-        curX += 64
-
-        return curX
-    }
 
     // MARK: - Beautify Actions
 
-    @objc private func beautifyModeChanged(_ sender: NSSegmentedControl) {
+    @objc private func beautifyModeChanged(_ sender: BarSegments) {
         guard let ov = overlayView else { return }
         ov.beautifyMode = sender.selectedSegment == 0 ? .window : .rounded
         UserDefaults.standard.set(ov.beautifyMode.rawValue, forKey: "beautifyMode")
@@ -1526,8 +1011,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
     }
 
     func updateBeautifySwatch(styleIndex: Int) {
-        guard let btn = viewWithTag(995) as? NSButton else { return }
-        btn.image = Self.gradientSwatchImage(styleIndex: styleIndex, size: 22)
+        (viewWithTag(995) as? BarPillButton)?.preview = Self.gradientSwatchImage(styleIndex: styleIndex, size: 18)
     }
 
     @objc private func beautifyGradientClicked(_ sender: NSButton) {
@@ -1541,16 +1025,6 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         guard let ov = overlayView else { return }
         ov.setBeautifyEnabled(sender.state == .on)
         ov.rebuildToolbarLayout()
-    }
-
-    private func addHintLabel(at x: CGFloat, text: String) -> CGFloat {
-        let label = NSTextField(labelWithString: text)
-        label.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        label.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.3)
-        label.sizeToFit()
-        label.frame.origin = NSPoint(x: x, y: (rowHeight - label.frame.height) / 2)
-        addSubview(label)
-        return x + label.frame.width + 8
     }
 
     // MARK: - Actions
@@ -1653,7 +1127,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         ov.needsDisplay = true
     }
 
-    @objc private func highlightBorderChanged(_ sender: NSSegmentedControl) {
+    @objc private func highlightBorderChanged(_ sender: BarSegments) {
         guard let ov = overlayView else { return }
         let dashed = sender.selectedSegment == 1
         let style: LineStyle = dashed ? .dashed : .solid
@@ -1673,7 +1147,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         ov.needsDisplay = true
     }
 
-    @objc private func lineStyleChanged(_ sender: NSSegmentedControl) {
+    @objc private func lineStyleChanged(_ sender: BarSegments) {
         guard let ov = overlayView else { return }
         if let style = LineStyle(rawValue: sender.selectedSegment) {
             if let ann = editingAnnotation {
@@ -1687,7 +1161,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         }
     }
 
-    @objc private func arrowStyleChanged(_ sender: NSSegmentedControl) {
+    @objc private func arrowStyleChanged(_ sender: BarSegments) {
         guard let ov = overlayView else { return }
         if let style = ArrowStyle(rawValue: sender.selectedSegment) {
             if let ann = editingAnnotation {
@@ -1701,7 +1175,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         }
     }
 
-    @objc private func shapeFillChanged(_ sender: NSSegmentedControl) {
+    @objc private func shapeFillChanged(_ sender: BarSegments) {
         guard let ov = overlayView else { return }
         if let style = RectFillStyle(rawValue: sender.selectedSegment) {
             if let ann = editingAnnotation {
@@ -1731,7 +1205,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         ov.needsDisplay = true
     }
 
-    @objc private func censorModeChanged(_ sender: NSSegmentedControl) {
+    @objc private func censorModeChanged(_ sender: BarSegments) {
         guard let mode = CensorMode(rawValue: sender.selectedSegment) else { return }
         UserDefaults.standard.set(mode.rawValue, forKey: "censorMode")
         if let ann = editingAnnotation, ann.tool == .pixelate || ann.tool == .blur {
@@ -1746,7 +1220,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         overlayView?.refreshToolOptionsChip()
     }
 
-    @objc private func numberFormatChanged(_ sender: NSSegmentedControl) {
+    @objc private func numberFormatChanged(_ sender: BarSegments) {
         guard let ov = overlayView else { return }
         if let fmt = NumberFormat(rawValue: sender.selectedSegment) {
             ov.currentNumberFormat = fmt
@@ -1754,7 +1228,6 @@ class ToolOptionsRowView: ToolbarSurfaceView {
             // Update start value preview to match new format
             if let label = viewWithTag(999) as? NSTextField {
                 label.stringValue = fmt.format(ov.numberStartAt)
-                label.sizeToFit()
             }
             ov.needsDisplay = true
         }
@@ -1767,7 +1240,6 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         // Update value label
         if let label = viewWithTag(999) as? NSTextField {
             label.stringValue = ov.currentNumberFormat.format(sender.integerValue)
-            label.sizeToFit()
         }
         ov.needsDisplay = true
     }
@@ -1779,7 +1251,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
     @objc private func underlineToggled() { overlayView?.textEditor.toggleUnderline(); overlayView.map { $0.applyTextFormattingToSelectedAnnotations(); $0.needsDisplay = true; rebuild(for: $0.currentTool) } }
     @objc private func strikethroughToggled() { overlayView?.textEditor.toggleStrikethrough(); overlayView.map { $0.applyTextFormattingToSelectedAnnotations(); $0.needsDisplay = true; rebuild(for: $0.currentTool) } }
 
-    @objc private func measureUnitChanged(_ sender: NSSegmentedControl) {
+    @objc private func measureUnitChanged(_ sender: BarSegments) {
         guard let ov = overlayView else { return }
         ov.currentMeasureInPoints = sender.selectedSegment == 1
         UserDefaults.standard.set(ov.currentMeasureInPoints, forKey: "measureInPoints")
@@ -1808,11 +1280,11 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         }
     }
 
-    @objc private func drawModeChanged(_ sender: NSSegmentedControl) {
+    @objc private func drawModeChanged(_ sender: BarSegments) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "censorTextOnly")
     }
 
-    @objc private func pencilSmoothModeChanged(_ sender: NSSegmentedControl) {
+    @objc private func pencilSmoothModeChanged(_ sender: BarSegments) {
         let mode = sender.selectedSegment
         overlayView?.pencilSmoothMode = mode
         UserDefaults.standard.set(mode, forKey: "pencilSmoothMode")
@@ -1868,10 +1340,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
             ov.textEditor.applyAlignment()
             ov.applyTextFormattingToSelectedAnnotations()
             // Update all alignment buttons — only the selected one should be on
-            for case let btn as NSButton in controls where
-                btn.tag == NSTextAlignment.left.rawValue ||
-                btn.tag == NSTextAlignment.center.rawValue ||
-                btn.tag == NSTextAlignment.right.rawValue {
+            for case let btn as BarPillButton in subviews where btn.action == #selector(alignmentChanged(_:)) {
                 btn.state = btn.tag == align.rawValue ? .on : .off
             }
             ov.needsDisplay = true
@@ -1907,7 +1376,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         ov.textEditor.bgEnabled = sender.state == .on
         UserDefaults.standard.set(ov.textEditor.bgEnabled, forKey: "textBgEnabled")
         // Update swatch opacity
-        if let swatch = viewWithTag(975) { swatch.layer?.opacity = ov.textEditor.bgEnabled ? 1.0 : 0.3 }
+        (viewWithTag(975) as? BarColorWell)?.isActive = ov.textEditor.bgEnabled
         ov.applyTextBgOutlineToSelectedAnnotations()
         ov.needsDisplay = true
     }
@@ -1916,7 +1385,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         guard let ov = overlayView else { return }
         ov.textEditor.outlineEnabled = sender.state == .on
         UserDefaults.standard.set(ov.textEditor.outlineEnabled, forKey: "textOutlineEnabled")
-        if let swatch = viewWithTag(976) { swatch.layer?.opacity = ov.textEditor.outlineEnabled ? 1.0 : 0.3 }
+        (viewWithTag(976) as? BarColorWell)?.isActive = ov.textEditor.outlineEnabled
         ov.applyTextBgOutlineToSelectedAnnotations()
         ov.needsDisplay = true
     }
@@ -1937,7 +1406,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         guard let ov = overlayView else { return }
         ov.textEditor.glyphStrokeEnabled = sender.state == .on
         UserDefaults.standard.set(ov.textEditor.glyphStrokeEnabled, forKey: "textGlyphStrokeEnabled")
-        if let swatch = viewWithTag(977) { swatch.layer?.opacity = ov.textEditor.glyphStrokeEnabled ? 1.0 : 0.3 }
+        (viewWithTag(977) as? BarColorWell)?.isActive = ov.textEditor.glyphStrokeEnabled
         ov.applyGlyphStrokeToLiveTextView()
         ov.applyTextBgOutlineToSelectedAnnotations()
         ov.needsDisplay = true
@@ -1951,47 +1420,12 @@ class ToolOptionsRowView: ToolbarSurfaceView {
 
     // MARK: - Annotation outline
 
-    private func addOutlineControls(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let outlineEnabled: Bool
-        let outlineCol: NSColor
-        if let ann = editingAnnotation {
-            outlineEnabled = ann.outlineColor != nil
-            outlineCol = ann.outlineColor ?? Self.savedOutlineColor
-        } else {
-            outlineEnabled = UserDefaults.standard.bool(forKey: "annotationOutlineEnabled")
-            outlineCol = Self.savedOutlineColor
-        }
-        let outlineBtn = NSButton(title: L("Outline"), target: self, action: #selector(annotationOutlineToggled(_:)))
-        outlineBtn.bezelStyle = .recessed
-        outlineBtn.setButtonType(.toggle)
-        outlineBtn.state = outlineEnabled ? .on : .off
-        outlineBtn.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        outlineBtn.attributedTitle = NSAttributedString(string: L("Outline"), attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-            .baselineOffset: 0.5,
-        ])
-        outlineBtn.sizeToFit()
-        outlineBtn.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: max(50, outlineBtn.frame.width), height: 22)
-        addSubview(outlineBtn)
-        curX += outlineBtn.frame.width + 2
-
-        let swatchSize: CGFloat = 18
-        let swatch = NSButton(frame: NSRect(x: curX, y: (rowHeight - swatchSize) / 2, width: swatchSize, height: swatchSize))
-        swatch.title = ""
-        swatch.isBordered = false
-        swatch.wantsLayer = true
-        swatch.layer?.backgroundColor = outlineCol.cgColor
-        swatch.layer?.cornerRadius = 3
-        swatch.layer?.borderWidth = 1.5
-        swatch.layer?.borderColor = ToolbarLayout.iconColor.withAlphaComponent(0.4).cgColor
-        swatch.layer?.opacity = outlineEnabled ? 1.0 : 0.3
-        swatch.tag = 978
-        swatch.target = self
-        swatch.action = #selector(annotationOutlineColorClicked(_:))
-        addSubview(swatch)
-        curX += swatchSize
-        return curX
+    private func addOutlineControls(_ ov: OverlayView) {
+        beginGroup(divider: !isCompact)
+        let isOn = editingAnnotation.map { $0.outlineColor != nil } ?? UserDefaults.standard.bool(forKey: "annotationOutlineEnabled")
+        addPill(L("Outline"), toggles: true, isOn: isOn, action: #selector(annotationOutlineToggled(_:)))
+        addWell(editingAnnotation?.outlineColor ?? Self.savedOutlineColor, isActive: isOn, tag: 978,
+                action: #selector(annotationOutlineColorClicked(_:)))
     }
 
     static var savedOutlineColor: NSColor {
@@ -2004,7 +1438,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         guard let ov = overlayView else { return }
         let isOn = sender.state == .on
         UserDefaults.standard.set(isOn, forKey: "annotationOutlineEnabled")
-        if let swatch = viewWithTag(978) { swatch.layer?.opacity = isOn ? 1.0 : 0.3 }
+        (viewWithTag(978) as? BarColorWell)?.isActive = isOn
         if let ann = editingAnnotation {
             ensureSnapshot()
             ann.outlineColor = isOn ? Self.savedOutlineColor : nil
@@ -2030,47 +1464,15 @@ class ToolOptionsRowView: ToolbarSurfaceView {
 
     // MARK: - Loupe outline color
 
-    private func addLoupeOutlineControls(at x: CGFloat, ov: OverlayView) -> CGFloat {
-        var curX = x
-        let enabled: Bool
-        let col: NSColor
-        if let ann = editingAnnotation, ann.tool == .loupe {
-            enabled = ann.loupeOutlineEnabled
-            col = ann.outlineColor ?? ov.currentLoupeOutlineColor
-        } else {
-            enabled = ov.currentLoupeOutlineEnabled
-            col = ov.currentLoupeOutlineColor
-        }
+    private func loupeOutlineColor(_ ov: OverlayView) -> NSColor {
+        (editingAnnotation?.tool == .loupe ? editingAnnotation?.outlineColor : nil) ?? ov.currentLoupeOutlineColor
+    }
 
-        let outlineBtn = NSButton(title: L("Outline"), target: self, action: #selector(loupeOutlineToggled(_:)))
-        outlineBtn.bezelStyle = .recessed
-        outlineBtn.setButtonType(.toggle)
-        outlineBtn.state = enabled ? .on : .off
-        outlineBtn.attributedTitle = NSAttributedString(string: L("Outline"), attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-            .baselineOffset: 0.5,
-        ])
-        outlineBtn.sizeToFit()
-        outlineBtn.frame = NSRect(x: curX, y: (rowHeight - 22) / 2, width: max(50, outlineBtn.frame.width), height: 22)
-        addSubview(outlineBtn)
-        curX += outlineBtn.frame.width + 2
-
-        let swatchSize: CGFloat = 18
-        let swatch = NSButton(frame: NSRect(x: curX, y: (rowHeight - swatchSize) / 2, width: swatchSize, height: swatchSize))
-        swatch.title = ""
-        swatch.isBordered = false
-        swatch.wantsLayer = true
-        swatch.layer?.backgroundColor = col.cgColor
-        swatch.layer?.cornerRadius = 3
-        swatch.layer?.borderWidth = 1.5
-        swatch.layer?.borderColor = ToolbarLayout.iconColor.withAlphaComponent(0.4).cgColor
-        swatch.layer?.opacity = enabled ? 1.0 : 0.3
-        swatch.tag = 976
-        swatch.target = self
-        swatch.action = #selector(loupeOutlineColorClicked(_:))
-        addSubview(swatch)
-        curX += swatchSize
-        return curX
+    private func addLoupeOutlineControls(_ ov: OverlayView) {
+        beginGroup()
+        let isOn = editingAnnotation?.tool == .loupe ? editingAnnotation!.loupeOutlineEnabled : ov.currentLoupeOutlineEnabled
+        addPill(L("Outline"), toggles: true, isOn: isOn, tag: 986, action: #selector(loupeOutlineToggled(_:)))
+        addWell(loupeOutlineColor(ov), isActive: isOn, tag: 976, action: #selector(loupeOutlineColorClicked(_:)))
     }
 
     @objc private func loupeOutlineToggled(_ sender: NSButton) {
@@ -2078,7 +1480,7 @@ class ToolOptionsRowView: ToolbarSurfaceView {
         let isOn = sender.state == .on
         ov.currentLoupeOutlineEnabled = isOn
         UserDefaults.standard.set(isOn, forKey: "loupeOutlineEnabled")
-        if let swatch = viewWithTag(976) { swatch.layer?.opacity = isOn ? 1.0 : 0.3 }
+        (viewWithTag(976) as? BarColorWell)?.isActive = isOn
         if let ann = editingAnnotation, ann.tool == .loupe {
             ensureSnapshot()
             ann.loupeOutlineEnabled = isOn

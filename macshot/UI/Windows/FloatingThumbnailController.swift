@@ -894,23 +894,11 @@ private class ThumbnailView: NSView {
             cornerRects.append(circleRect)
             let isHit = circleRect == hoveredRect
 
-            let circlePath = NSBezierPath(ovalIn: circleRect)
-            (isHit ? NSColor.white.withAlphaComponent(0.35) : NSColor.white.withAlphaComponent(0.18)).setFill()
-            circlePath.fill()
-            NSColor.white.withAlphaComponent(0.5).setStroke()
-            circlePath.lineWidth = 1
-            circlePath.stroke()
-
-            if let sym = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-                let cfg = NSImage.SymbolConfiguration(pointSize: scaled(11, minimum: 8), weight: .semibold)
-                let colored = sym.withSymbolConfiguration(cfg) ?? sym
-                let tinted = tintedWhite(colored)
-                let iconSide = scaled(13, minimum: 9)
-                let iconSize = NSSize(width: iconSide, height: iconSide)
-                let iconRect = NSRect(x: center.x - iconSize.width/2, y: center.y - iconSize.height/2,
-                                     width: iconSize.width, height: iconSize.height)
-                tinted.draw(in: iconRect, from: NSRect.zero, operation: .sourceOver, fraction: 1.0)
-            }
+            (isHit ? NSColor.white : NSColor.black.withAlphaComponent(0.5)).setFill()
+            NSBezierPath(ovalIn: circleRect).fill()
+            Theme.symbol(symbol, size: scaled(12, minimum: 8), weight: .semibold,
+                         color: isHit ? NSColor(white: 0.1, alpha: 1) : .white)?
+                .drawCentered(in: circleRect)
         }
         if cornerRects.count >= 3 {
             closeBtnRect  = cornerRects[0]
@@ -944,32 +932,23 @@ private class ThumbnailView: NSView {
 
         for (rect, title) in [(copyRect, L("Copy")), (saveRect, L("Save"))] {
             let isHit = rect == hoveredRect
-            let bg = NSBezierPath(roundedRect: rect, xRadius: centerBtnH/2, yRadius: centerBtnH/2)
-            if isHit {
-                NSColor.white.withAlphaComponent(0.95).setFill()
-            } else {
-                NSColor.white.withAlphaComponent(0.85).setFill()
+            let shape = NSBezierPath(roundedRect: rect, xRadius: centerBtnH / 2, yRadius: centerBtnH / 2)
+            // Copy is what most captures are for, so it carries the accent.
+            let isPrimary = rect == copyRect
+            (isPrimary ? Theme.accent : NSColor.white.withAlphaComponent(isHit ? 1 : 0.88)).setFill()
+            shape.fill()
+            if isPrimary && isHit {
+                NSColor.white.withAlphaComponent(0.18).setFill()
+                shape.fill()
             }
-            bg.fill()
-
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: titleFont,
-                .foregroundColor: isHit ? NSColor.black : NSColor(white: 0.1, alpha: 1),
+                .foregroundColor: isPrimary ? Theme.foreground(on: Theme.accent) : NSColor(white: 0.1, alpha: 1),
             ]
             let str = title as NSString
             let strSize = str.size(withAttributes: attrs)
             str.draw(at: NSPoint(x: rect.midX - strSize.width/2, y: rect.midY - strSize.height/2), withAttributes: attrs)
         }
-    }
-
-    private func tintedWhite(_ img: NSImage) -> NSImage {
-        let result = NSImage(size: img.size, flipped: false) { rect in
-            NSColor.white.setFill()
-            rect.fill()
-            img.draw(in: rect, from: .zero, operation: .destinationIn, fraction: 1.0)
-            return true
-        }
-        return result
     }
 
     // MARK: - Mouse events

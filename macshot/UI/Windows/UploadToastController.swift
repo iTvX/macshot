@@ -202,7 +202,10 @@ class UploadToastController {
 
         // Update label to wrap
         statusLabel?.stringValue = fullMessage
-        statusLabel?.textColor = .systemRed
+        statusLabel?.textColor = .labelColor
+        iconView?.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 20, weight: .medium))
+        iconView?.contentTintColor = .systemRed
         statusLabel?.lineBreakMode = .byWordWrapping
         statusLabel?.maximumNumberOfLines = 0
         statusLabel?.frame = NSRect(x: 50, y: (toastHeight - ceil(textSize.height)) / 2, width: maxLabelW, height: ceil(textSize.height) + 2)
@@ -284,20 +287,12 @@ private class ToastBackgroundView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius)
-
-        // Use the system visual effect material colors for a native feel
-        if NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
-            NSColor(white: 0.18, alpha: 0.92).setFill()
-        } else {
-            NSColor(white: 0.98, alpha: 0.95).setFill()
-        }
-        path.fill()
-
-        // Subtle border
-        NSColor.separatorColor.withAlphaComponent(0.3).setStroke()
-        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: cornerRadius, yRadius: cornerRadius)
-        border.lineWidth = 0.5
-        border.stroke()
+        // Inset, or the hairline lands outside the window's own shadow edge.
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: cornerRadius, yRadius: cornerRadius)
+        NSColor.windowBackgroundColor.withAlphaComponent(0.97).setFill()
+        shape.fill()
+        shape.lineWidth = 0.5
+        Theme.hairline.setStroke()
+        shape.stroke()
     }
 }

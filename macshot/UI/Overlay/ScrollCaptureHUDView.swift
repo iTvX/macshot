@@ -5,19 +5,14 @@ import Cocoa
 class ScrollCaptureHUDView: NSView {
 
     private let infoLabel = NSTextField(labelWithString: "")
-    private let autoScrollButton = NSButton()
-    private let stopButton = NSButton()
-    private var isAutoScrolling = false
+    private let autoScrollButton = BarPillButton(title: L("Auto Scroll"), symbol: "arrow.down.to.line", target: nil, action: nil)
+    private let stopButton = BarPillButton(title: L("Stop"), symbol: "stop.fill", target: nil, action: nil)
 
     var onStop: (() -> Void)?
     var onToggleAutoScroll: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
-        layer?.cornerRadius = ToolbarLayout.cornerRadius
-        layer?.backgroundColor = ToolbarLayout.bgColor.cgColor
-
         infoLabel.font = .systemFont(ofSize: 12, weight: .medium)
         infoLabel.textColor = ToolbarLayout.iconColor
         infoLabel.isEditable = false
@@ -26,26 +21,13 @@ class ScrollCaptureHUDView: NSView {
         infoLabel.lineBreakMode = .byTruncatingTail
         addSubview(infoLabel)
 
-        autoScrollButton.title = L("Auto Scroll")
-        autoScrollButton.bezelStyle = .recessed
-        autoScrollButton.isBordered = false
-        autoScrollButton.wantsLayer = true
-        autoScrollButton.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.85).cgColor
-        autoScrollButton.layer?.cornerRadius = 12
-        autoScrollButton.contentTintColor = .white
-        autoScrollButton.font = .systemFont(ofSize: 12, weight: .semibold)
+        autoScrollButton.showsTitle = true
         autoScrollButton.target = self
         autoScrollButton.action = #selector(autoScrollClicked)
         addSubview(autoScrollButton)
 
-        stopButton.title = L("Stop")
-        stopButton.bezelStyle = .recessed
-        stopButton.isBordered = false
-        stopButton.wantsLayer = true
-        stopButton.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.85).cgColor
-        stopButton.layer?.cornerRadius = 12
-        stopButton.contentTintColor = .white
-        stopButton.font = .systemFont(ofSize: 12, weight: .semibold)
+        stopButton.showsTitle = true
+        stopButton.solidColor = Theme.recording
         stopButton.target = self
         stopButton.action = #selector(stopClicked)
         addSubview(stopButton)
@@ -53,11 +35,18 @@ class ScrollCaptureHUDView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                                 xRadius: ToolbarLayout.cornerRadius, yRadius: ToolbarLayout.cornerRadius)
+        ToolbarLayout.bgColor.setFill()
+        shape.fill()
+        ToolbarLayout.iconColor.withAlphaComponent(0.12).setStroke()
+        shape.stroke()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = ToolbarLayout.bgColor.cgColor
-        }
+        needsDisplay = true
     }
 
     func update(stripCount: Int, pixelSize: CGSize, backingScale: CGFloat,
@@ -86,36 +75,25 @@ class ScrollCaptureHUDView: NSView {
     }
 
     private func updateAutoScrollState(_ active: Bool) {
-        isAutoScrolling = active
-        if active {
-            autoScrollButton.title = L("Scrolling...")
-            autoScrollButton.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.85).cgColor
-        } else {
-            autoScrollButton.title = L("Auto Scroll")
-            autoScrollButton.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.85).cgColor
-        }
+        autoScrollButton.title = active ? L("Scrolling...") : L("Auto Scroll")
+        autoScrollButton.setAccessibilityLabel(autoScrollButton.title)
+        autoScrollButton.symbol = active ? "pause.fill" : "arrow.down.to.line"
+        autoScrollButton.state = active ? .on : .off
     }
 
     func layoutSubviews() {
-        let pad: CGFloat = 8
-        let stopBtnW: CGFloat = 56
-        let autoBtnW: CGFloat = isAutoScrolling ? 90 : 86
-        let btnH: CGFloat = 24
-        let barH: CGFloat = 36
-
-        let infoW = infoLabel.frame.width
-        let totalW = pad + infoW + pad + autoBtnW + pad + stopBtnW + pad
-
-        frame.size = NSSize(width: totalW, height: barH)
-
-        let infoH = infoLabel.frame.height
-        let infoY = (barH - infoH) / 2
-        infoLabel.frame.origin = NSPoint(x: pad, y: infoY)
-
-        autoScrollButton.frame = NSRect(
-            x: pad + infoW + pad, y: (barH - btnH) / 2, width: autoBtnW, height: btnH)
-        stopButton.frame = NSRect(
-            x: totalW - pad - stopBtnW, y: (barH - btnH) / 2, width: stopBtnW, height: btnH)
+        let barH: CGFloat = 40, pad: CGFloat = 8
+        var x: CGFloat = 14
+        let info = infoLabel.frame.size
+        infoLabel.setFrameOrigin(NSPoint(x: x, y: ((barH - info.height) / 2).rounded()))
+        x += ceil(info.width) + 12
+        for button in [autoScrollButton, stopButton] {
+            let width = button.naturalWidth
+            button.frame = NSRect(x: x, y: (barH - 26) / 2, width: width, height: 26)
+            x += width + 6
+        }
+        frame.size = NSSize(width: x - 6 + pad, height: barH)
+        needsDisplay = true
     }
 
     @objc private func autoScrollClicked() {
@@ -137,7 +115,7 @@ class ScrollCaptureHUDPanel: NSPanel {
 
     init() {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 36),
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 40),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: true
         )

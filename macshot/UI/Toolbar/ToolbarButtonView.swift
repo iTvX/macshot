@@ -42,8 +42,10 @@ class ToolbarButtonView: NSView {
     var onRightClick: ((ToolbarButtonAction, NSView) -> Void)?
     var onHover: ((ToolbarButtonAction, Bool) -> Void)?  // (action, isHovered)
 
-    static let size: CGFloat = 32
-    private static let radius: CGFloat = 8
+    static let size: CGFloat = 30
+    private static let radius: CGFloat = 7
+    /// Smaller where the button sits inside another control (the size pill's grip).
+    var glyphSize: CGFloat = 15 { didSet { cachedIcon = nil; needsDisplay = true } }
     private static let titleFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
     private static let chipFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
 
@@ -122,7 +124,7 @@ class ToolbarButtonView: NSView {
                 img = NSImage(size: symbol.size, flipped: false) { r in
                     symbol.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1.0)
                     resolved.setFill()
-                    r.fill(using: .sourceAtop)
+                    r.fill(using: .sourceIn)
                     return true
                 }
             } else {
@@ -147,7 +149,7 @@ class ToolbarButtonView: NSView {
             let base = prominentColor ?? accent
             base.withAlphaComponent(isPressed ? 0.72 : (isHovered ? 0.88 : 1)).setFill()
             tile.fill()
-            drawGlyphAndTitle(color: .white)
+            drawGlyphAndTitle(color: Theme.foreground(on: base))
             return
         case .labeled:
             icon.withAlphaComponent(isPressed ? 0.17 : (isHovered ? 0.12 : 0.07)).setFill()
@@ -207,10 +209,10 @@ class ToolbarButtonView: NSView {
 
         // SF Symbol or custom icon (static cache survives toolbar rebuilds)
         guard let name = sfSymbol else { return }
-        let color: NSColor = isSelectedTool ? .white : (isOn ? (selectedTintColor ?? accent) : tintColor)
-        let key = Self.cacheKey(name: name, pointSize: 15, color: color)
+        let color: NSColor = isSelectedTool ? Theme.foreground(on: accent) : (isOn ? (selectedTintColor ?? accent) : tintColor)
+        let key = Self.cacheKey(name: name, pointSize: glyphSize, color: color)
         if cachedIcon == nil || cachedIconIsOn != isOn || cachedIconColorKey != key {
-            cachedIcon = glyph(named: name, pointSize: 15, color: color)
+            cachedIcon = glyph(named: name, pointSize: glyphSize, color: color)
             cachedIconIsOn = isOn
             cachedIconColorKey = key
         }

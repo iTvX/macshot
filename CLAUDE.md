@@ -95,8 +95,18 @@ macshot/
 │   │   ├── CenteringClipView.swift     # NSClipView subclass that centers document when smaller than clip
 │   │   └── VideoEditorWindowController.swift  # Standalone video editor (trim, export, upload)
 │   │
+│   ├── Design/
+│   │   ├── Theme.swift                 # Shared radii, spacing, type, fills and SF Symbol tinting
+│   │   ├── PanelButton.swift           # Tile / row / link / icon button and segments for floating panels
+│   │   └── SettingsForm.swift          # Settings pages, cards, rows, shortcut recorder and sidebar
+│   │
+│   ├── MenuBar/
+│   │   ├── StatusPanelController.swift # Non-activating panel under the status item: placement, dismissal
+│   │   └── StatusPanelView.swift       # Its content; StatusPanelActions lists every command
+│   │
 │   ├── Toolbar/
 │   │   ├── ToolbarDefinitions.swift    # ToolbarButtonAction enum, ToolbarButton struct, ToolbarLayout constants
+│   │   ├── ToolbarControls.swift       # Pills, segments, sliders, swatches of the options row; the More grid
 │   │   ├── ToolbarButtonView.swift     # NSView for a single toolbar button (hover, press, selection states)
 │   │   ├── ToolbarStripView.swift      # NSView container for horizontal/vertical button rows
 │   │   └── ToolOptionsRowView.swift    # NSView-based tool options bar (sliders, segments, text formatting)
@@ -129,7 +139,7 @@ macshot/
 │   └── Windows/
 │       ├── PinWindowController.swift          # Floating always-on-top pinned screenshot
 │       ├── FloatingThumbnailController.swift  # Auto-dismiss thumbnail after capture
-│       ├── PreferencesWindowController.swift  # Settings: General, Tools, Recording tabs
+│       ├── SettingsWindowController.swift     # Settings: sidebar pages (see `pageIDs`), handlers
 │       ├── OCRResultController.swift          # Text recognition results window with translation
 │       ├── HistoryOverlayController.swift     # Recent captures visual overlay panel
 │       ├── UploadToastController.swift        # Upload progress/success toast
@@ -146,7 +156,7 @@ macshot/
 ### Component Overview
 
 #### AppDelegate — Entry Point & Orchestrator
-- NSStatusItem in menu bar with "Capture Screen", "Recent Captures", "Preferences...", "Quit"
+- NSStatusItem in the menu bar; a click opens `StatusPanelController` (no `NSMenu`). New commands go into `StatusPanelActions`, `StatusPanelView` and `StatusPanelTests`
 - Registers global hotkey via HotkeyManager
 - On trigger: ScreenCaptureManager captures all screens → creates one OverlayWindowController per screen
 - Implements `OverlayWindowControllerDelegate` — handles confirm, cancel, pin, OCR, recording, scroll capture, upload, delay
@@ -329,7 +339,10 @@ Copy to clipboard, Save to file (PNG/JPEG/HEIC/WebP), Pin (floating always-on-to
 - **Keyboard shortcuts:** Character-based commands must go through `KeyboardShortcutMatcher`; do not compare raw letter key codes or read `charactersIgnoringModifiers` directly. The matcher follows the character produced by rearranged Latin layouts such as QWERTZ, AZERTY, and Dvorak, while falling back through the user's ASCII-capable layout for non-Latin input sources such as Russian or Arabic. Use `EditorCommandShortcutManager` for configurable Undo/Redo chords and `ToolShortcutManager` plus `KeyboardShortcutMatcher.toolCharacters(for:)` for single-key overlay tools. Raw `event.keyCode` checks are appropriate only for layout-independent non-character keys such as Escape, Return, Tab, Space, Delete, arrows, and function keys. Global Carbon hotkeys remain physical key-code bindings; translate them only for display with `KeyboardShortcutMatcher.currentLayoutCharacter(for:)`, and disable `NSMenuItem` automatic key-equivalent localization after applying an already-translated physical binding.
 - `autoreleasepool` for overlay teardown to prevent memory spikes
 - Extension files (`OverlayView+Feature.swift`) for self-contained feature code that accesses OverlayView state but is logically separate (recording overlays, scroll capture HUD, window snapping, popovers)
-- **Light/dark mode:** The default toolbar palette follows the system appearance. `ToolbarSurfaceView` supplies shared floating surfaces; `ToolbarLayout.appearance` is nil for the default and chooses light/dark controls for explicitly customized backgrounds. Resolve cached images and CGColors within the view’s effective appearance and refresh them when it changes. Keep user palettes intact. Always test toolbar controls, overflow menus and popovers in both appearances. `Scripts/build-toolbar-preview.sh` builds an isolated native preview without capture permissions or production preferences.
+- **Shared look:** Take radii, spacing, type and fills from `Theme`, and controls from `PanelButton`/`PanelSegments` (panels), `BarPillButton`/`BarSegments` (toolbar, HUDs, editor bars) and `SettingsPageView`/`SettingsCard`/`SettingsRow` (settings). One accent-colored control per surface, for its main action. Draw supporting text in `Theme.secondaryText`: `secondaryLabelColor` turns illegible when drawn directly in a visual-effect view. The annotation bar and its options row are one card: the bar must not move when the tool or its options change, and the row shortens its labels, then its colors, before it wraps.
+- **Popovers that lead to another popover** close with `PopoverHelper.dismissForNextAction()`; `toggleClosedIfOpen()` treats the next one as a repeated click for 0.25 s.
+- **Every settings control is counted.** `Tests/ShortcutsUI/main.swift` lists the action of each control and fails when a page drops one; add new ones there.
+- **Light/dark mode:** The default toolbar palette follows the system appearance. `ToolbarSurfaceView` supplies shared floating surfaces; `ToolbarLayout.appearance` is nil for the default and chooses light/dark controls for explicitly customized backgrounds. Resolve cached images and CGColors within the view’s effective appearance and refresh them when it changes. Keep user palettes intact. Always test toolbar controls, overflow menus and popovers in both appearances. `Scripts/preview-ui.sh` builds an isolated copy of the app and photographs any window (`shot <file> <scene> <light|dark> <language>`; the scenes are listed in `preview-ui.swift`) without capture permissions or production preferences. `Scripts/build-toolbar-preview.sh` is the older interactive toolbar preview.
 - **Focus management:** macshot is an `LSUIElement` (menu bar app) that temporarily shows windows. All focus return is handled by `AppDelegate.returnFocusIfNeeded()` — one centralized method. Rules:
   - `previousApp` is captured in `startCapture()` before the overlay steals focus. Cleared after single use.
   - `returnFocusIfNeeded()` checks for visible titled windows, switches to `.accessory` policy, activates `previousApp`. When `previousApp` is nil it activates the frontmost non-macshot app instead. It deliberately does **not** call `NSApp.hide(nil)`: that can suspend the Carbon event loop and break global hotkeys.
@@ -357,7 +370,7 @@ Copy to clipboard, Save to file (PNG/JPEG/HEIC/WebP), Pin (floating always-on-to
 - Build & Run (Cmd+R)
 - Grant Screen Recording permission when prompted
 - App appears as icon in menu bar (no dock icon)
-- Click menu bar icon → "Capture Screen" or use global hotkey (new-install default: Cmd+Shift+5)
+- Click the menu bar icon → "Capture Area", or use the global hotkey (new-install default: Cmd+Shift+5)
 
 ## Releasing
 

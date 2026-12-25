@@ -18,7 +18,11 @@ final class HistoryOverlayController: NSObject, QLPreviewPanelDataSource, QLPrev
     // Quick Look state
     private var quickLookEntryIndex: Int = -1
 
-    private static let panelHeight: CGFloat = 240
+    private static let panelHeight: CGFloat = 256
+    /// Space between the menu bar and the panel.
+    private static let topGap: CGFloat = 8
+    /// How far the panel travels while it fades in and out.
+    private static let slide: CGFloat = 20
     private static let animationDuration: TimeInterval = 0.12
 
     func show() {
@@ -47,9 +51,9 @@ final class HistoryOverlayController: NSObject, QLPreviewPanelDataSource, QLPrev
             - screen.visibleFrame.origin.y + screen.frame.origin.y
         let panelWidth = min(screen.frame.width - 40, 1200)
         let panelX = screen.frame.midX - panelWidth / 2
-        let panelY = screen.frame.maxY - menuBarHeight
+        let panelY = screen.frame.maxY - menuBarHeight - Self.topGap
 
-        let startFrame = NSRect(x: panelX, y: panelY,
+        let startFrame = NSRect(x: panelX, y: panelY - Self.panelHeight + Self.slide,
                                 width: panelWidth, height: Self.panelHeight)
         let endFrame = NSRect(x: panelX, y: panelY - Self.panelHeight,
                               width: panelWidth, height: Self.panelHeight)
@@ -66,10 +70,11 @@ final class HistoryOverlayController: NSObject, QLPreviewPanelDataSource, QLPrev
         win.isMovableByWindowBackground = false
         win.alphaValue = 0.0
 
-        let view = HistoryPanelView(
-            frame: NSRect(origin: .zero, size: startFrame.size))
+        let surface = PanelSurfaceView(frame: NSRect(origin: .zero, size: startFrame.size))
+        let view = HistoryPanelView(frame: surface.bounds)
         view.controller = self
-        win.contentView = view
+        surface.addSubview(view)
+        win.contentView = surface
         win.orderFront(nil)
 
         self.panel = win
@@ -145,7 +150,7 @@ final class HistoryOverlayController: NSObject, QLPreviewPanelDataSource, QLPrev
         }
 
         let hiddenFrame = NSRect(
-            x: win.frame.origin.x, y: win.frame.origin.y + Self.panelHeight,
+            x: win.frame.origin.x, y: win.frame.origin.y + Self.slide,
             width: win.frame.width, height: Self.panelHeight)
 
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -427,6 +432,36 @@ private enum HistoryFilter: String, CaseIterable {
         case .gifs: return entry.fileExtension == "gif"
         }
     }
+
+    var title: String {
+        switch self {
+        case .all: return L("All")
+        case .screenshots: return L("Screenshots")
+        case .gifs: return L("GIFs")
+        }
+    }
+}
+
+/// The buttons on a hovered card; the context menu holds everything else.
+private enum HistoryQuickAction: CaseIterable {
+    case edit, pin, save, delete
+
+    var title: String {
+        switch self {
+        case .edit: return L("Open in Editor")
+        case .pin: return L("Pin to Screen")
+        case .save: return L("Save As...")
+        case .delete: return L("Delete")
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .edit: return "pencil"
+        case .pin: return "pin"
+        case .save: return "square.and.arrow.down"
+        case .delete: return "trash"
+        }
+    }
 }
 
 // MARK: - History Panel View
@@ -469,7 +504,11 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
     /// `hoveredIndex` separately. -1 until loadEntries lands a default.
     private var selectedIndex: Int = -1
     private var activeFilter: HistoryFilter = .all
-    private var filterTabRects: [NSRect] = []
+    private var hoveredAction: HistoryQuickAction?
+    private var pressedAction: HistoryQuickAction?
+    private let titleLabel = NSTextField(labelWithString: L("Recent Captures"))
+    private let filterControl = PanelSegments(labels: HistoryFilter.allCases.map(\.title), selectedIndex: 0)
+    private let clearButton = PanelButton(.link, title: L("Clear History"), symbols: ["trash"])
 
     // Scroll state
     private var scrollOffset: CGFloat = 0
@@ -482,19 +521,25 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
     private static let dragThreshold: CGFloat = 4
 
     // Layout constants
-    private static let cardWidth: CGFloat = 200
-    private static let cardHeight: CGFloat = 160
-    private static let cardGap: CGFloat = 14
-    private static let sidePadding: CGFloat = 24
-    private static let topBarHeight: CGFloat = 50
-    private static let cornerRadius: CGFloat = 14
-    private var trashButtonRect: NSRect = .zero
+    private static let cardWidth: CGFloat = 220
+    private static let cardHeight: CGFloat = 188
+    private static let cardGap: CGFloat = 8
+    private static let sidePadding: CGFloat = 16
+    private static let topBarHeight: CGFloat = 48
+    private static let imageInset: CGFloat = 6
+    private static let labelHeight: CGFloat = 28
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
-        layer?.cornerRadius = Self.cornerRadius
-        layer?.masksToBounds = true
+        autoresizingMask = [.width, .height]
+        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        filterControl.onChange = { [weak self] index in
+            self?.activeFilter = HistoryFilter.allCases[index]
+            self?.hoveredIndex = -1
+            self?.applyFilter()
+        }
+        clearButton.onPress = { [weak self] in self?.controller?.confirmClearHistory() }
+        for view in [titleLabel, filterControl, clearButton] { addSubview(view) }
 
         let area = NSTrackingArea(
             rect: .zero,
@@ -507,6 +552,22 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        let middle = Self.topBarHeight / 2 + 1
+        titleLabel.sizeToFit()
+        titleLabel.setFrameOrigin(NSPoint(x: Self.sidePadding + 2, y: (middle - titleLabel.frame.height / 2).rounded()))
+        let filterWidth = filterControl.naturalSize.width
+        filterControl.frame = NSRect(x: ((bounds.width - filterWidth) / 2).rounded(), y: middle - 12, width: filterWidth, height: 24)
+        let clearWidth = clearButton.naturalWidth
+        clearButton.frame = NSRect(x: bounds.width - Self.sidePadding - clearWidth, y: middle - 13, width: clearWidth, height: 26)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 
     // MARK: - Data Loading
 
@@ -644,6 +705,7 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
             activeFilter.matches(entry) ? i : nil
         }
         scrollOffset = 0
+        clearButton.isHidden = entries.isEmpty
         // Default keyboard focus to the leftmost (most recent) card so the user
         // can immediately arrow/Enter without moving the mouse.
         selectedIndex = filteredIndices.isEmpty ? -1 : 0
@@ -658,7 +720,7 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
             + CGFloat(max(count - 1, 0)) * Self.cardGap + Self.sidePadding * 2
         cardRects = (0..<count).map { i in
             let x = Self.sidePadding + CGFloat(i) * (Self.cardWidth + Self.cardGap)
-            let y = Self.topBarHeight + 8
+            let y = Self.topBarHeight + 4
             return NSRect(x: x, y: y, width: Self.cardWidth, height: Self.cardHeight)
         }
     }
@@ -666,21 +728,6 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
     // MARK: - Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        let bg = NSColor(white: 0.10, alpha: 0.92)
-        bg.setFill()
-        let bgPath = NSBezierPath(roundedRect: bounds, xRadius: Self.cornerRadius, yRadius: Self.cornerRadius)
-        bgPath.fill()
-
-        // Subtle border
-        NSColor.white.withAlphaComponent(0.08).setStroke()
-        let borderPath = NSBezierPath(
-            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-            xRadius: Self.cornerRadius, yRadius: Self.cornerRadius)
-        borderPath.lineWidth = 1
-        borderPath.stroke()
-
-        drawFilterTabs()
-
         guard let context = NSGraphicsContext.current else { return }
 
         if filteredIndices.isEmpty {
@@ -711,205 +758,97 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
             drawCard(entry: entry, rect: rect, isHovered: isHovered, isSelected: isSelected)
         }
 
-        drawScrollFades(in: cardClip)
         context.restoreGraphicsState()
     }
 
-    private func localizedFilterLabel(_ filter: HistoryFilter) -> String {
-        switch filter {
-        case .all: return L("All")
-        case .screenshots: return L("Screenshots")
-        case .gifs: return L("GIFs")
+    /// Where the image of a card is drawn: the whole image, centred in the card.
+    private func imageRect(for image: NSImage, in card: NSRect) -> NSRect {
+        let area = NSRect(x: card.minX + Self.imageInset, y: card.minY + Self.imageInset,
+                          width: card.width - Self.imageInset * 2, height: card.height - Self.imageInset - Self.labelHeight)
+        let scale = min(area.width / max(image.size.width, 1), area.height / max(image.size.height, 1))
+        let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+        return NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height)
+    }
+
+    /// Quick actions sit in the card's top right corner, whatever the image's shape.
+    private func quickActionRects(in card: NSRect) -> [(HistoryQuickAction, NSRect)] {
+        let side: CGFloat = 26, gap: CGFloat = 4
+        let actions = HistoryQuickAction.allCases
+        var x = card.maxX - Self.imageInset - 6 - CGFloat(actions.count) * side - CGFloat(actions.count - 1) * gap
+        return actions.map { action in
+            defer { x += side + gap }
+            return (action, NSRect(x: x, y: card.minY + Self.imageInset + 6, width: side, height: side))
         }
     }
 
-    private func drawFilterTabs() {
-        let filters = HistoryFilter.allCases
-        let tabFont = NSFont.systemFont(ofSize: 13, weight: .medium)
-        let tabY: CGFloat = 13
-        let tabH: CGFloat = 26
-        let tabPadH: CGFloat = 16
-        let tabGap: CGFloat = 6
+    private func visibleRect(ofCard index: Int) -> NSRect {
+        cardRects[index].offsetBy(dx: -scrollOffset, dy: 0)
+    }
 
-        var tabWidths: [CGFloat] = []
-        for filter in filters {
-            let str = localizedFilterLabel(filter) as NSString
-            let w = str.size(withAttributes: [.font: tabFont]).width + tabPadH * 2
-            tabWidths.append(w)
-        }
-        let totalW = tabWidths.reduce(0, +) + CGFloat(filters.count - 1) * tabGap
-        var x = bounds.midX - totalW / 2
-
-        filterTabRects = []
-        for (i, filter) in filters.enumerated() {
-            let tabRect = NSRect(x: x, y: tabY, width: tabWidths[i], height: tabH)
-            filterTabRects.append(tabRect)
-
-            let isActive = filter == activeFilter
-            if isActive {
-                ToolbarLayout.accentColor.setFill()
-            } else {
-                NSColor.white.withAlphaComponent(0.10).setFill()
-            }
-            NSBezierPath(roundedRect: tabRect, xRadius: tabH / 2, yRadius: tabH / 2).fill()
-
-            let textColor = isActive ? NSColor.white : NSColor.white.withAlphaComponent(0.55)
-            let str = localizedFilterLabel(filter) as NSString
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: tabFont,
-                .foregroundColor: textColor,
-            ]
-            let size = str.size(withAttributes: attrs)
-            str.draw(at: NSPoint(x: tabRect.midX - size.width / 2,
-                                 y: tabRect.midY - size.height / 2),
-                     withAttributes: attrs)
-
-            x += tabWidths[i] + tabGap
-        }
-
-        // Trash button (top-right)
-        let trashSize: CGFloat = 22
-        let trashRect = NSRect(
-            x: bounds.maxX - Self.sidePadding - trashSize,
-            y: tabY + (tabH - trashSize) / 2,
-            width: trashSize, height: trashSize)
-        trashButtonRect = trashRect
-        if let trashIcon = NSImage(systemSymbolName: "trash", accessibilityDescription: L("Clear History"))?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium)) {
-            let tinted = trashIcon.copy() as! NSImage
-            tinted.isTemplate = false
-            tinted.lockFocus()
-            NSColor.white.withAlphaComponent(0.45).set()
-            NSRect(origin: .zero, size: tinted.size).fill(using: .sourceAtop)
-            tinted.unlockFocus()
-            let iconSize = tinted.size
-            // Flip the icon since the view is flipped (isFlipped = true)
-            NSGraphicsContext.saveGraphicsState()
-            let xform = NSAffineTransform()
-            xform.translateX(by: trashRect.midX, yBy: trashRect.midY)
-            xform.scaleX(by: 1, yBy: -1)
-            xform.translateX(by: -trashRect.midX, yBy: -trashRect.midY)
-            xform.concat()
-            tinted.draw(in: NSRect(
-                x: trashRect.midX - iconSize.width / 2,
-                y: trashRect.midY - iconSize.height / 2,
-                width: iconSize.width, height: iconSize.height),
-                from: .zero, operation: .sourceOver, fraction: 1.0)
-            NSGraphicsContext.restoreGraphicsState()
-        }
+    private func quickAction(at point: NSPoint) -> HistoryQuickAction? {
+        guard cardRects.indices.contains(hoveredIndex) else { return nil }
+        return quickActionRects(in: visibleRect(ofCard: hoveredIndex)).first { $0.1.contains(point) }?.0
     }
 
     private func drawCard(entry: HistoryEntry, rect: NSRect, isHovered: Bool, isSelected: Bool) {
-        // Card background — same slight lift for hover OR keyboard selection
-        // so both states feel equivalent.
         let lifted = isHovered || isSelected
-        let bgColor = lifted
-            ? NSColor.white.withAlphaComponent(0.12)
-            : NSColor.white.withAlphaComponent(0.05)
-        bgColor.setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
-
-        // Accent outline for hover AND keyboard selection.
+        let card = NSBezierPath(roundedRect: rect, xRadius: Theme.Radius.card, yRadius: Theme.Radius.card)
+        Theme.fill(hovered: lifted).setFill()
+        card.fill()
         if lifted {
-            ToolbarLayout.accentColor.withAlphaComponent(0.7).setStroke()
-            let border = NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9)
-            border.lineWidth = 1.5
-            border.stroke()
+            let ring = NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: Theme.Radius.card - 1, yRadius: Theme.Radius.card - 1)
+            ring.lineWidth = 2
+            Theme.accent.setStroke()
+            ring.stroke()
         }
 
-        // Image area
-        let imgPad: CGFloat = 8
-        let labelH: CGFloat = 28
-        let imgArea = NSRect(
-            x: rect.minX + imgPad,
-            y: rect.minY + imgPad,
-            width: rect.width - imgPad * 2,
-            height: rect.height - labelH - imgPad)
-
-        if let img = cachedPreview(for: entry) {
-            let aspect = img.size.width / max(img.size.height, 1)
-            var drawRect: NSRect
-            if aspect > imgArea.width / imgArea.height {
-                let h = imgArea.width / aspect
-                drawRect = NSRect(x: imgArea.minX, y: imgArea.midY - h / 2,
-                                  width: imgArea.width, height: h)
-            } else {
-                let w = imgArea.height * aspect
-                drawRect = NSRect(x: imgArea.midX - w / 2, y: imgArea.minY,
-                                  width: w, height: imgArea.height)
-            }
-
-            let clipPath = NSBezierPath(roundedRect: drawRect, xRadius: 6, yRadius: 6)
-            NSGraphicsContext.current?.saveGraphicsState()
-            clipPath.setClip()
-            img.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0,
-                     respectFlipped: true,
-                     hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
-            NSGraphicsContext.current?.restoreGraphicsState()
-
-            // Dim overlay + hint on hover
-            if isHovered {
-                NSColor.black.withAlphaComponent(0.35).setFill()
-                clipPath.fill()
-
-                // Hint text
-                let hint = L("Click to copy · Drag to app") as NSString
-                let hintAttrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
-                    .foregroundColor: NSColor.white.withAlphaComponent(0.9),
-                ]
-                let hintSize = hint.size(withAttributes: hintAttrs)
-                hint.draw(at: NSPoint(x: drawRect.midX - hintSize.width / 2,
-                                      y: drawRect.midY - hintSize.height / 2),
-                          withAttributes: hintAttrs)
-            }
-        } else {
-            // Loading placeholder
-            NSColor.white.withAlphaComponent(0.03).setFill()
-            NSBezierPath(roundedRect: imgArea, xRadius: 6, yRadius: 6).fill()
+        if let image = cachedPreview(for: entry) {
+            let target = imageRect(for: image, in: rect)
+            NSGraphicsContext.saveGraphicsState()
+            let clip = NSBezierPath(roundedRect: target, xRadius: 6, yRadius: 6)
+            clip.addClip()
+            image.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
+                       hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
+            NSGraphicsContext.restoreGraphicsState()
+            Theme.hairline.setStroke()
+            NSBezierPath(roundedRect: target.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6).stroke()
         }
+        if isHovered { drawHoverControls(in: rect) }
 
-        // Label
-        let labelStr = "\(entry.pixelWidth) x \(entry.pixelHeight)  ·  \(entry.timeAgoString)" as NSString
-        let labelAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(lifted ? 0.85 : 0.45),
-        ]
-        let labelSize = labelStr.size(withAttributes: labelAttrs)
-        labelStr.draw(
-            at: NSPoint(x: rect.midX - labelSize.width / 2,
-                        y: rect.maxY - labelH + (labelH - labelSize.height) / 2),
-            withAttributes: labelAttrs)
+        let label = "\(entry.pixelWidth) × \(entry.pixelHeight)  ·  \(entry.timeAgoString)" as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: Theme.Font.note, .foregroundColor: lifted ? NSColor.labelColor : Theme.secondaryText]
+        let size = label.size(withAttributes: attributes)
+        label.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.maxY - (Self.labelHeight + size.height) / 2),
+                   withAttributes: attributes)
     }
 
-    private func drawScrollFades(in clipRect: NSRect) {
-        let fadeWidth: CGFloat = 30
-
-        if scrollOffset > 0 {
-            let fadeRect = NSRect(x: 0, y: clipRect.minY,
-                                 width: fadeWidth, height: clipRect.height)
-            let gradient = NSGradient(
-                starting: NSColor(white: 0.10, alpha: 0.92),
-                ending: NSColor(white: 0.10, alpha: 0.0))
-            gradient?.draw(in: fadeRect, angle: 0)
+    /// The quick actions, and a caption saying what a click does.
+    private func drawHoverControls(in card: NSRect) {
+        let plate = NSColor.black.withAlphaComponent(0.62)
+        for (action, rect) in quickActionRects(in: card) {
+            let isOver = action == hoveredAction
+            (isOver ? (action == .delete ? NSColor.systemRed : Theme.accent) : plate).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: Theme.Radius.control, yRadius: Theme.Radius.control).fill()
+            Theme.symbol(action.symbol, size: 12, weight: .medium, color: isOver && action != .delete ? Theme.foreground(on: Theme.accent) : .white)?
+                .drawCentered(in: rect)
         }
-
-        let maxScroll = max(contentWidth - bounds.width, 0)
-        if scrollOffset < maxScroll {
-            let fadeRect = NSRect(x: bounds.width - fadeWidth, y: clipRect.minY,
-                                 width: fadeWidth, height: clipRect.height)
-            let gradient = NSGradient(
-                starting: NSColor(white: 0.10, alpha: 0.0),
-                ending: NSColor(white: 0.10, alpha: 0.92))
-            gradient?.draw(in: fadeRect, angle: 0)
-        }
+        let caption = (hoveredAction?.title ?? L("Click to copy · Drag to app")) as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white]
+        let size = caption.size(withAttributes: attributes)
+        let bubble = NSRect(x: card.midX - size.width / 2 - 9, y: card.maxY - Self.labelHeight - 6 - 22,
+                            width: size.width + 18, height: 22)
+        plate.setFill()
+        NSBezierPath(roundedRect: bubble, xRadius: 11, yRadius: 11).fill()
+        caption.draw(at: NSPoint(x: bubble.minX + 9, y: bubble.midY - size.height / 2), withAttributes: attributes)
     }
 
     private func drawEmptyState() {
         let str = L("No captures yet") as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 14, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.3),
+            .foregroundColor: Theme.secondaryText,
         ]
         let size = str.size(withAttributes: attrs)
         str.draw(
@@ -963,9 +902,15 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
             }
             needsDisplay = true
         }
+        let action = quickAction(at: point)
+        if action != hoveredAction {
+            hoveredAction = action
+            needsDisplay = true
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
+        hoveredAction = nil
         if hoveredIndex != -1 {
             hoveredIndex = -1
             NSCursor.arrow.set()
@@ -1022,23 +967,9 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
         let point = convert(event.locationInWindow, from: nil)
         isDragging = false
 
-        // Filter tabs — immediate action, no drag
-        for (i, tabRect) in filterTabRects.enumerated() {
-            if tabRect.contains(point) {
-                let filters = HistoryFilter.allCases
-                if i < filters.count {
-                    activeFilter = filters[i]
-                    hoveredIndex = -1
-                    applyFilter()
-                }
-                mouseDownCardIndex = -1
-                return
-            }
-        }
-
-        // Trash button — clear all history with confirmation
-        if trashButtonRect.insetBy(dx: -4, dy: -4).contains(point) {
-            controller?.confirmClearHistory()
+        // Quick actions fire on release, and never start a drag of the card.
+        pressedAction = quickAction(at: point)
+        if pressedAction != nil {
             mouseDownCardIndex = -1
             return
         }
@@ -1051,8 +982,8 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
             return rect.contains(point)
         }) ?? -1
 
-        // If clicked outside any card, dismiss immediately
-        if mouseDownCardIndex < 0 {
+        // If clicked below the title row but outside any card, dismiss immediately
+        if mouseDownCardIndex < 0, point.y > Self.topBarHeight {
             controller?.dismiss()
         }
     }
@@ -1070,6 +1001,19 @@ private final class HistoryPanelView: NSView, NSDraggingSource {
 
     override func mouseUp(with event: NSEvent) {
         defer { mouseDownCardIndex = -1 }
+        if let action = pressedAction {
+            pressedAction = nil
+            guard quickAction(at: convert(event.locationInWindow, from: nil)) == action,
+                  filteredIndices.indices.contains(hoveredIndex) else { return }
+            let index = filteredIndices[hoveredIndex]
+            switch action {
+            case .edit: controller?.openInEditor(index: index)
+            case .pin: controller?.pinToScreen(index: index)
+            case .save: controller?.saveToFile(index: index)
+            case .delete: controller?.deleteEntry(index: index)
+            }
+            return
+        }
         guard !isDragging, mouseDownCardIndex >= 0,
               mouseDownCardIndex < filteredIndices.count else { return }
 

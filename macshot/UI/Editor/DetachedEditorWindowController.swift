@@ -126,7 +126,7 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
         // The scroll view is inset from the top by the top bar height (32pt) so the
         // scrollbar and content don't go behind the top bar. Floating toolbars
         // are handled via content insets since their sizes are dynamic.
-        let topBarHeight: CGFloat = 32
+        let topBarHeight = EditorTopBarView.height
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: winW, height: winH - topBarHeight))
         scrollView.autoresizingMask = [.width, .height]
         scrollView.hasVerticalScroller = true
@@ -161,7 +161,7 @@ class DetachedEditorWindowController: NSObject, NSWindowDelegate {
         container.addSubview(scrollView)
 
         // Top bar — real NSView pinned to top of container
-        let topBar = EditorTopBarView(frame: NSRect(x: 0, y: winH - 32, width: winW, height: 32))
+        let topBar = EditorTopBarView(frame: NSRect(x: 0, y: winH - topBarHeight, width: winW, height: topBarHeight))
         topBar.overlayView = view
         container.addSubview(topBar)
         self.topBar = topBar
