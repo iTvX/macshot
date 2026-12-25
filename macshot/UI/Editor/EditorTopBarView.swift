@@ -6,112 +6,83 @@ class EditorTopBarView: NSView {
 
     weak var overlayView: OverlayView?
     private var sizeLabel: NSTextField!
-    private var zoomButton: NSButton!
-    private var doneButton: NSButton?
+    private var tools: NSStackView!
+    private var trailing: NSStackView!
+    private var zoomButton: BarPillButton!
+    private var doneButton: BarPillButton?
     var onDone: (() -> Void)?
+
+    static let height: CGFloat = 40
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
         autoresizingMask = [.width, .minYMargin]  // pin to top, stretch width
-        layer?.backgroundColor = ToolbarLayout.bgColor.cgColor
 
-        sizeLabel = makeLabel("")
+        sizeLabel = NSTextField(labelWithString: "")
         sizeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        sizeLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.45)
 
-        let cropBtn = makeButton("crop", tooltip: L("Crop"), action: #selector(cropClicked))
-        let flipHBtn = makeButton("arrow.left.and.right.righttriangle.left.righttriangle.right", tooltip: L("Flip Horizontal"), action: #selector(flipHClicked))
-        let flipVBtn = makeButton("arrow.up.and.down.righttriangle.up.righttriangle.down", tooltip: L("Flip Vertical"), action: #selector(flipVClicked))
-        let addCaptureBtn = makeButton("rectangle.badge.plus", tooltip: L("Add Capture"), action: #selector(addCaptureClicked))
+        let crop = BarPillButton(title: L("Crop"), symbol: "crop", target: self, action: #selector(cropClicked))
+        let flipH = makeIconButton("arrow.left.and.right.righttriangle.left.righttriangle.right", L("Flip Horizontal"), #selector(flipHClicked))
+        let flipV = makeIconButton("arrow.up.and.down.righttriangle.up.righttriangle.down", L("Flip Vertical"), #selector(flipVClicked))
+        let addCapture = BarPillButton(title: L("Add Capture"), symbol: "rectangle.badge.plus", target: self, action: #selector(addCaptureClicked))
+        zoomButton = BarPillButton(title: "100%", target: self, action: #selector(zoomButtonClicked))
+        zoomButton.showsChevron = true
+        zoomButton.isQuiet = true
+        zoomButton.toolTip = L("Zoom")
+        for button in [crop, addCapture] { button.isQuiet = true; button.showsTitle = true }
 
-        // Zoom dropdown button
-        zoomButton = NSButton()
-        zoomButton.bezelStyle = .recessed
-        zoomButton.isBordered = false
-        zoomButton.title = "100% ▾"
-        zoomButton.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        zoomButton.contentTintColor = ToolbarLayout.iconColor.withAlphaComponent(0.45)
-        zoomButton.target = self
-        zoomButton.action = #selector(zoomButtonClicked)
-
-        // Bottom border
-        let border = NSView()
-        border.wantsLayer = true
-        border.layer?.backgroundColor = NSColor(white: 0.25, alpha: 1.0).cgColor
-        border.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(border)
-
-        // Layout with constraints
-        for v: NSView in [sizeLabel, cropBtn, flipHBtn, flipVBtn, addCaptureBtn, zoomButton] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(v)
+        tools = NSStackView(views: [crop, flipH, flipV, addCapture])
+        tools.spacing = 4
+        trailing = NSStackView(views: [zoomButton])
+        trailing.spacing = 8
+        for view in [sizeLabel, tools, trailing] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
         }
-
+        sizeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Centred, but never under the zoom and Done buttons of a narrow window.
+        let centred = tools.centerXAnchor.constraint(equalTo: centerXAnchor)
+        centred.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 32),
-
-            sizeLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            sizeLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             sizeLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            cropBtn.leadingAnchor.constraint(equalTo: sizeLabel.trailingAnchor, constant: 16),
-            cropBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            cropBtn.widthAnchor.constraint(equalToConstant: 24),
-            cropBtn.heightAnchor.constraint(equalToConstant: 22),
-
-            flipHBtn.leadingAnchor.constraint(equalTo: cropBtn.trailingAnchor, constant: 4),
-            flipHBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            flipHBtn.widthAnchor.constraint(equalToConstant: 24),
-            flipHBtn.heightAnchor.constraint(equalToConstant: 22),
-
-            flipVBtn.leadingAnchor.constraint(equalTo: flipHBtn.trailingAnchor, constant: 4),
-            flipVBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            flipVBtn.widthAnchor.constraint(equalToConstant: 24),
-            flipVBtn.heightAnchor.constraint(equalToConstant: 22),
-
-            addCaptureBtn.leadingAnchor.constraint(equalTo: flipVBtn.trailingAnchor, constant: 12),
-            addCaptureBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            addCaptureBtn.widthAnchor.constraint(equalToConstant: 24),
-            addCaptureBtn.heightAnchor.constraint(equalToConstant: 22),
-
-            zoomButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            zoomButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            border.leadingAnchor.constraint(equalTo: leadingAnchor),
-            border.trailingAnchor.constraint(equalTo: trailingAnchor),
-            border.bottomAnchor.constraint(equalTo: bottomAnchor),
-            border.heightAnchor.constraint(equalToConstant: 0.5),
+            sizeLabel.trailingAnchor.constraint(lessThanOrEqualTo: tools.leadingAnchor, constant: -8),
+            centred,
+            tools.trailingAnchor.constraint(lessThanOrEqualTo: trailing.leadingAnchor, constant: -8),
+            tools.centerYAnchor.constraint(equalTo: centerYAnchor),
+            trailing.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            trailing.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+        updateColors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private func makeIconButton(_ symbol: String, _ title: String, _ action: Selector) -> BarPillButton {
+        let button = BarPillButton(title: "", symbol: symbol, target: self, action: action)
+        button.isQuiet = true
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+        return button
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        ToolbarLayout.bgColor.withAlphaComponent(1).setFill()
+        bounds.fill()
+        ToolbarLayout.iconColor.withAlphaComponent(0.1).setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        updateColors()
+        needsDisplay = true
+    }
+
+    private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = ToolbarLayout.bgColor.cgColor
+            sizeLabel.textColor = ToolbarLayout.iconColor.withAlphaComponent(0.55)
         }
-    }
-
-    private func makeButton(_ symbol: String, tooltip: String, action: Selector) -> NSButton {
-        let btn = NSButton()
-        btn.bezelStyle = .recessed
-        btn.isBordered = false
-        btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-        btn.contentTintColor = ToolbarLayout.iconColor.withAlphaComponent(0.85)
-        btn.toolTip = tooltip
-        btn.target = self
-        btn.action = action
-        return btn
-    }
-
-    private func makeLabel(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.isEditable = false
-        label.isBezeled = false
-        label.drawsBackground = false
-        return label
     }
 
     func updateSizeLabel(width: Int, height: Int) {
@@ -119,7 +90,7 @@ class EditorTopBarView: NSView {
     }
 
     func updateZoom(_ magnification: CGFloat) {
-        zoomButton.title = "\(Int(magnification * 100))% ▾"
+        zoomButton.title = "\(Int(magnification * 100))%"
     }
 
     // MARK: - Zoom dropdown
@@ -203,20 +174,10 @@ class EditorTopBarView: NSView {
     /// Show a "Done" button for committing edits back to history.
     func showDoneButton() {
         guard doneButton == nil else { return }
-        let btn = NSButton()
-        btn.bezelStyle = .recessed
-        btn.isBordered = true
-        btn.title = L("Done")
-        btn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        btn.contentTintColor = ToolbarLayout.accentColor
-        btn.target = self
-        btn.action = #selector(doneClicked)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(btn)
-        NSLayoutConstraint.activate([
-            btn.trailingAnchor.constraint(equalTo: zoomButton.leadingAnchor, constant: -12),
-            btn.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        let btn = BarPillButton(title: L("Done"), symbol: "checkmark", target: self, action: #selector(doneClicked))
+        btn.showsTitle = true
+        btn.solidColor = ToolbarLayout.accentColor
+        trailing.addArrangedSubview(btn)
         doneButton = btn
     }
 

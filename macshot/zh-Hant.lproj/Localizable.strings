@@ -602,6 +602,8 @@
 "Huge" = "特大";
 "Bold" = "粗體";
 "Italic" = "斜體";
+"Underline" = "底線";
+"Strikethrough" = "刪除線";
 "Alignment" = "對齊";
 "Left" = "靠左";
 "Center" = "置中";

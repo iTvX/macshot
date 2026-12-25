@@ -587,6 +587,8 @@
 "Huge" = "Huge";
 "Bold" = "Bold";
 "Italic" = "Italic";
+"Underline" = "Underline";
+"Strikethrough" = "Strikethrough";
 "Alignment" = "Alignment";
 "Left" = "Left";
 "Center" = "Center";

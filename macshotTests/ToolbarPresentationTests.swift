@@ -5,7 +5,7 @@ import XCTest
 final class ToolbarPresentationTests: XCTestCase {
     private let screen = NSRect(x: 0, y: 0, width: 1512, height: 982)
     private let notch = NSRect(x: 652, y: 943, width: 208, height: 41)
-    private let bar = NSSize(width: 930, height: ToolbarStripView.barHeight)
+    private let bar = NSSize(width: 660, height: ToolbarStripView.barHeight)
     private let allEnabled: [String: Any?] = [
         "enabledTools": nil, "knownToolRawValues": nil, "enabledActions": nil, "knownActionTags": nil,
         OverlayView.toolOptionsOpenKey: nil,
@@ -92,16 +92,14 @@ final class ToolbarPresentationTests: XCTestCase {
 
     func testEveryEnabledActionStaysReachableAtAnyWidth() throws {
         try withDefaults(allEnabled) {
-            for mode in [ToolbarBarMode.overlay, .editor, .recording] {
-                let buttons = ToolbarLayout.barButtons(mode: mode, selectedTool: .arrow,
-                                                       toolOptions: (title: "3 px", isOpen: false))
+            for (mode, rowShown) in [(ToolbarBarMode.overlay, true), (.overlay, false), (.editor, true), (.editor, false), (.recording, false)] {
+                let buttons = ToolbarLayout.barButtons(mode: mode, selectedTool: .arrow, optionsRowShown: rowShown, toolOptions: "3 px")
                 for width in [CGFloat.greatestFiniteMagnitude, 1100, 700, 420, 240] {
                     let bar = strip(buttons, maximumWidth: width)
                     let visible = bar.buttonViews.indices.filter { !bar.buttonViews[$0].isHidden }
                     XCTAssertEqual(Set(visible).union(bar.overflowIndices), Set(buttons.indices), "\(mode) \(width)")
                     XCTAssertTrue(Set(visible).isDisjoint(with: bar.overflowIndices))
-                    let menuItems = bar.makeOverflowMenu().items.filter { !$0.isSeparatorItem }
-                    XCTAssertEqual(menuItems.count, bar.overflowIndices.count)
+                    XCTAssertEqual(bar.makeOverflowView().tiles.count, bar.overflowIndices.count)
                     XCTAssertEqual(bar.overflowButton.isHidden, bar.overflowIndices.isEmpty)
                     for (index, data) in buttons.enumerated() where isEssential(bar.buttonViews[index], data) {
                         XCTAssertFalse(bar.buttonViews[index].isHidden, "\(mode) \(width): \(data.action)")
@@ -119,7 +117,7 @@ final class ToolbarPresentationTests: XCTestCase {
     func testOverlayBarKeepsCommonItemsInlineAndRestInMore() throws {
         try withDefaults(allEnabled) {
             let buttons = ToolbarLayout.barButtons(mode: .overlay, selectedTool: .arrow,
-                                                   toolOptions: (title: "3 px", isOpen: false))
+                                                   optionsRowShown: true)
             let bar = strip(buttons)
             func isInline(_ match: (ToolbarButtonAction) -> Bool) -> Bool {
                 bar.buttonViews.contains { match($0.action) && !$0.isHidden }
@@ -132,6 +130,13 @@ final class ToolbarPresentationTests: XCTestCase {
             XCTAssertTrue(isInline { if case .pin = $0 { return true }; return false })
             XCTAssertFalse(isInline { if case .share = $0 { return true }; return false })
             XCTAssertFalse(isInline { if case .detach = $0 { return true }; return false })
+            // Colour, options and history live in the row; the size pill moves the selection.
+            for button in bar.buttonViews {
+                switch button.action {
+                case .color, .toolOptions, .undo, .redo, .moveSelection: XCTFail("\(button.action) is not on the bar")
+                default: break
+                }
+            }
             // Copy is the last control and the primary one; sections keep their order.
             XCTAssertEqual(bar.buttonViews.last?.style, .prominent)
             if case .copy = bar.buttonViews.last!.action {} else { XCTFail("Copy should end the bar") }
@@ -149,7 +154,6 @@ final class ToolbarPresentationTests: XCTestCase {
 
     func testRecordingBarEndsWithCancelAndRecord() {
         let buttons = ToolbarLayout.barButtons(mode: .recording)
-        if case .moveSelection = buttons.first!.action {} else { XCTFail("Move leads the bar") }
         if case .startRecord = buttons.last!.action {} else { XCTFail("Record ends the bar") }
         XCTAssertEqual(buttons.last?.style, .prominent)
         if case .stopRecord = buttons[buttons.count - 2].action {} else { XCTFail("Cancel precedes Record") }
@@ -168,20 +172,20 @@ final class ToolbarPresentationTests: XCTestCase {
         let bar = strip([share, translate, copy])
         XCTAssertTrue(bar.anchorView(for: bar.buttonViews[0]) === bar.overflowButton)
         XCTAssertTrue(bar.anchorView(for: bar.buttonViews[2]) === bar.buttonViews[2])
-        let menu = bar.makeOverflowMenu()
-        XCTAssertEqual(menu.items.map(\.title), ["Share", "", "Translate"])
-        XCTAssertTrue(menu.items[1].isSeparatorItem)
+        let more = bar.makeOverflowView()
+        XCTAssertEqual(more.tiles.map(\.title), ["Share", "Translate"])
+        XCTAssertNil(more.tiles[0].onOptions)
         var shared = false
         var optionsAnchor: NSView?
         bar.onClick = { if case .share = $0 { shared = true } }
         bar.onRightClick = { action, anchor in if case .translate = action { optionsAnchor = anchor } }
-        let shareItem = menu.items[0]
-        _ = bar.perform(shareItem.action!, with: shareItem)
-        let option = menu.items[2].submenu!.items[1]
-        _ = bar.perform(option.action!, with: option)
+        more.tiles[0].press()
+        more.tiles[1].onOptions?(more.tiles[1])
+        // An action chosen in More may open its own popover right away.
+        XCTAssertFalse(PopoverHelper.wasRecentlyDismissed())
         await Task.yield()
-        // Menu dispatch deliberately waits until tracking has ended.
-        let done = expectation(description: "menu callbacks")
+        // Actions deliberately wait until the popover has gone.
+        let done = expectation(description: "More callbacks")
         DispatchQueue.main.async { done.fulfill() }
         await fulfillment(of: [done], timeout: 1)
         XCTAssertTrue(shared)
@@ -199,7 +203,7 @@ final class ToolbarPresentationTests: XCTestCase {
         XCTAssertLessThanOrEqual(bar.frame.width, 250)
         XCTAssertFalse(bar.buttonViews.last!.isHidden)
         XCTAssertFalse(bar.buttonViews.first!.isHidden, "leading tools keep their place")
-        XCTAssertEqual(bar.makeOverflowMenu().items.count + bar.buttonViews.filter { !$0.isHidden }.count, data.count)
+        XCTAssertEqual(bar.makeOverflowView().tiles.count + bar.buttonViews.filter { !$0.isHidden }.count, data.count)
         bar.updateState(from: data.map {
             var button = $0
             button.isSelected = false
@@ -219,19 +223,21 @@ final class ToolbarPresentationTests: XCTestCase {
         XCTAssertEqual(frames.panel, .zero)
     }
 
-    func testBarFlipsAboveThenInsideAndPanelHangsOutward() {
+    func testBarFlipsAboveThenInsideAndRowStaysOnTheOuterSide() {
         let panel = NSSize(width: 520, height: 40)
         let nearBottom = NSRect(x: 300, y: 40, width: 820, height: 300)
-        let above = ToolbarPlacement.place(in: screen, around: nearBottom, bar: bar, panel: panel, panelAnchorX: 400)
+        let above = ToolbarPlacement.place(in: screen, around: nearBottom, bar: bar, panel: panel)
         XCTAssertEqual(above.side, .above)
         XCTAssertGreaterThan(above.bar.minY, nearBottom.maxY)
-        XCTAssertGreaterThanOrEqual(above.panel.minY, above.bar.maxY, "panel sits on the far side")
-        XCTAssertEqual(above.panel.midX, above.bar.minX + 400, accuracy: 0.5)
+        XCTAssertEqual(above.panel.minY, above.bar.maxY, "the row is attached to the far side")
 
-        let below = ToolbarPlacement.place(in: screen, around: NSRect(x: 300, y: 400, width: 820, height: 300),
-                                           bar: bar, panel: panel, panelAnchorX: 400)
+        let below = ToolbarPlacement.place(in: screen, around: NSRect(x: 300, y: 400, width: 820, height: 300), bar: bar, panel: panel)
         XCTAssertEqual(below.side, .below)
-        XCTAssertLessThanOrEqual(below.panel.maxY, below.bar.minY)
+        XCTAssertEqual(below.panel.maxY, below.bar.minY)
+        for frames in [above, below] {
+            XCTAssertEqual(frames.panel.minX, frames.bar.minX, "bar and row read as one card")
+            XCTAssertEqual(frames.panel.width, frames.bar.width)
+        }
 
         let full = ToolbarPlacement.place(in: screen, around: screen, bar: bar, panel: panel, obstacles: [notch])
         XCTAssertEqual(full.side, .inside)
@@ -240,6 +246,16 @@ final class ToolbarPresentationTests: XCTestCase {
             XCTAssertFalse(frame.intersects(notch))
         }
         XCTAssertFalse(full.bar.intersects(full.panel))
+    }
+
+    func testRowHeightNeverMovesTheBar() {
+        // Only one line fits beneath this selection: reserving two keeps the bar above
+        // for every tool instead of flipping when a tool's options wrap.
+        let selection = NSRect(x: 300, y: 115, width: 820, height: 300)
+        let bars = [38, 76].map {
+            ToolbarPlacement.place(in: screen, around: selection, bar: bar, panel: NSSize(width: 660, height: CGFloat($0)), reservedPanel: 76).bar
+        }
+        XCTAssertEqual(bars[0], bars[1])
     }
 
     func testBarStaysOnScreenAndOffTheSelectionWhenThereIsRoom() {
@@ -330,35 +346,59 @@ final class ToolbarPresentationTests: XCTestCase {
         }
     }
 
-    func testOptionsChipTogglesRememberedPanel() throws {
+    private func button(_ view: NSView?, _ matches: (ToolbarButtonAction) -> Bool) -> ToolbarButtonView? {
+        view?.subviews.compactMap { $0 as? ToolbarButtonView }.first { matches($0.action) && !$0.isHidden }
+    }
+
+    func testOptionsRowIsShownByDefaultAndRemembersBeingHidden() throws {
         try withDefaults(allEnabled) {
             let overlay = OverlayView(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
             overlay.currentTool = .arrow
             overlay.applySelection(NSRect(x: 300, y: 400, width: 700, height: 300))
-            XCTAssertFalse(overlay.optionsPanelVisible, "closed by default")
-            XCTAssertEqual(panel(in: overlay)?.isHidden ?? true, true)
-            let chip = bar(in: overlay).buttonViews.first { if case .toolOptions = $0.action { return true }; return false }
-            XCTAssertEqual(chip?.title, "\(Int(overlay.activeStrokeWidthForTool(.arrow).rounded())) px")
-            XCTAssertEqual(chip?.isOn, false)
+            let isChip: (ToolbarButtonAction) -> Bool = { if case .toolOptions = $0 { return true }; return false }
+            let isUndo: (ToolbarButtonAction) -> Bool = { if case .undo = $0 { return true }; return false }
+            XCTAssertTrue(overlay.optionsPanelVisible, "shown by default")
+            let row = try XCTUnwrap(panel(in: overlay))
+            XCTAssertFalse(row.isHidden)
+            XCTAssertEqual(row.frame.maxY, bar(in: overlay).frame.minY, "attached under the bar")
+            XCTAssertEqual(row.frame.width, bar(in: overlay).frame.width)
+            XCTAssertEqual(row.joinedEdge, .top)
+            XCTAssertNil(button(bar(in: overlay), isChip))
+            XCTAssertNotNil(button(row, isUndo))
+            let hide = try XCTUnwrap(button(row, isChip))
 
-            overlay.handleToolbarAction(.toolOptions)
-            XCTAssertTrue(overlay.optionsPanelVisible)
-            let opened = try XCTUnwrap(panel(in: overlay))
-            XCTAssertFalse(opened.isHidden)
-            XCTAssertFalse(opened.frame.intersects(bar(in: overlay).frame))
-            XCTAssertTrue(UserDefaults.standard.bool(forKey: OverlayView.toolOptionsOpenKey))
-            XCTAssertEqual(bar(in: overlay).buttonViews.first { if case .toolOptions = $0.action { return true }; return false }?.isOn, true)
+            // Hidden from the row itself; colour, options and history move onto the bar.
+            hide.onClick?(hide.action)
+            XCTAssertFalse(overlay.optionsPanelVisible)
+            XCTAssertTrue(row.isHidden)
+            XCTAssertEqual(overlay.optionsRowRect, .zero)
+            XCTAssertEqual(bar(in: overlay).joinedEdge, .none)
+            XCTAssertNotNil(button(bar(in: overlay), isUndo))
+            XCTAssertNotNil(button(bar(in: overlay)) { if case .color = $0 { return true }; return false })
+            XCTAssertEqual(button(bar(in: overlay), isChip)?.title, "\(Int(overlay.activeStrokeWidthForTool(.arrow).rounded())) px")
 
-            // Remembered by the next capture.
+            // Remembered by the next capture, and brought back by the chip.
             let next = OverlayView(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
             next.currentTool = .rectangle
             next.applySelection(NSRect(x: 300, y: 400, width: 700, height: 300))
+            XCTAssertFalse(next.optionsPanelVisible)
+            let chip = try XCTUnwrap(button(bar(in: next), isChip))
+            chip.onClick?(chip.action)
             XCTAssertTrue(next.optionsPanelVisible)
+        }
+    }
 
-            overlay.handleToolbarAction(.toolOptions)
-            XCTAssertFalse(overlay.optionsPanelVisible)
-            XCTAssertTrue(panel(in: overlay)!.isHidden)
-            XCTAssertEqual(overlay.optionsRowRect, .zero)
+    func testBarDoesNotMoveWhenTheToolChanges() throws {
+        try withDefaults(allEnabled) {
+            let overlay = OverlayView(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
+            overlay.currentTool = .arrow
+            overlay.applySelection(NSRect(x: 300, y: 400, width: 700, height: 300))
+            let frame = bar(in: overlay).frame
+            for tool in [AnnotationTool.text, .rectangle, .pixelate, .marker, .highlight, .number] {
+                overlay.handleToolbarAction(.tool(tool))
+                XCTAssertEqual(bar(in: overlay).frame, frame, "\(tool)")
+                XCTAssertEqual(panel(in: overlay)?.frame.maxY, frame.minY, "\(tool)")
+            }
         }
     }
 
@@ -367,23 +407,23 @@ final class ToolbarPresentationTests: XCTestCase {
             let overlay = OverlayView(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
             overlay.currentTool = .rectangle
             overlay.applySelection(NSRect(x: 300, y: 400, width: 700, height: 300))
+            overlay.handleToolbarAction(.toolOptions)
             let original = overlay.activeStrokeWidthForTool(.rectangle)
             defer { overlay.setActiveStrokeWidth(original, for: .rectangle) }
             overlay.setActiveStrokeWidth(9, for: .rectangle)
             overlay.refreshToolOptionsChip()
             let chip = bar(in: overlay).buttonViews.first { if case .toolOptions = $0.action { return true }; return false }
             XCTAssertEqual(chip?.title, "9 px")
-            // Tools without options have no chip.
-            overlay.handleToolbarAction(.tool(.colorSampler))
-            XCTAssertFalse(bar(in: overlay).buttonViews.contains { if case .toolOptions = $0.action { return true }; return false })
         }
     }
 
-    func testBeautifyButtonTogglesItsPanel() throws {
+    func testBeautifyButtonTogglesItsOptions() throws {
         try withDefaults(allEnabled.merging(["beautifyEnabled": nil]) { $1 }) {
             let overlay = OverlayView(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
             overlay.currentTool = .arrow
             overlay.applySelection(NSRect(x: 300, y: 400, width: 700, height: 300))
+            overlay.handleToolbarAction(.toolOptions)
+            XCTAssertFalse(overlay.optionsPanelVisible)
             overlay.handleToolbarAction(.beautify)
             XCTAssertTrue(overlay.showBeautifyInOptionsRow)
             XCTAssertTrue(overlay.optionsPanelVisible)
@@ -394,12 +434,58 @@ final class ToolbarPresentationTests: XCTestCase {
             overlay.handleToolbarAction(.beautify)
             XCTAssertFalse(overlay.showBeautifyInOptionsRow)
             XCTAssertFalse(overlay.optionsPanelVisible)
-            // The chip switches straight from Beautify to the tool's options.
+            // The row's own button leaves Beautify for the tool's options.
             overlay.handleToolbarAction(.beautify)
             overlay.handleToolbarAction(.toolOptions)
             XCTAssertFalse(overlay.showBeautifyInOptionsRow)
             XCTAssertTrue(overlay.optionsPanelVisible)
         }
+    }
+
+    func testRowSetsTheDrawingColour() throws {
+        try withDefaults(allEnabled.merging(["lastUsedColor": nil]) { $1 }) {
+            let overlay = OverlayView(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
+            overlay.currentTool = .arrow
+            overlay.applySelection(NSRect(x: 300, y: 400, width: 700, height: 300))
+            let strip = try XCTUnwrap(panel(in: overlay)?.subviews.compactMap { $0 as? ColorSwatchStrip }.first)
+            strip.onPick?(.systemBlue)
+            XCTAssertEqual(overlay.currentColor, .systemBlue)
+            XCTAssertEqual(strip.current, .systemBlue)
+        }
+    }
+
+    func testSizePillCarriesTheMoveGrip() throws {
+        try withDefaults(allEnabled) {
+            let overlay = OverlayView(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
+            overlay.applySelection(NSRect(x: 300, y: 400, width: 700, height: 300))
+            let pill = try XCTUnwrap(overlay.subviews.compactMap { $0 as? ResolutionBoxView }.first)
+            XCTAssertNotNil(pill.moveButton.onMouseDown)
+            XCTAssertTrue(pill.bounds.contains(pill.moveButton.frame))
+        }
+    }
+
+    // MARK: - Collapsing choices
+
+    func testCollapsedChoicesOfferEveryOptionAndReportTheChoice() {
+        final class Receiver: NSObject {
+            var chosen: Int?
+            @objc func changed(_ sender: BarSegments) { chosen = sender.selectedSegment }
+        }
+        let receiver = Receiver()
+        let segments = BarSegments(labels: ["a", "b", "c"], selected: 0, target: receiver, action: #selector(Receiver.changed(_:)))
+        let expanded = segments.intrinsicContentSize.width
+        segments.isCollapsed = true
+        XCTAssertLessThan(segments.intrinsicContentSize.width, expanded)
+        segments.setEnabled(false, forSegment: 1)
+        let menu = segments.makeMenu()
+        XCTAssertEqual(menu.items.map(\.title), ["a", "b", "c"])
+        XCTAssertEqual(menu.items.map(\.isEnabled), [true, false, true])
+        XCTAssertEqual(menu.items[0].state, .on)
+        _ = segments.perform(menu.items[2].action!, with: menu.items[2])
+        XCTAssertEqual(segments.selectedSegment, 2)
+        XCTAssertEqual(receiver.chosen, 2)
+        _ = segments.perform(menu.items[1].action!, with: menu.items[1])
+        XCTAssertEqual(segments.selectedSegment, 2, "disabled choices stay unavailable")
     }
 
     func testRecordingSetupShowsRecordingBarWithoutPanel() throws {
@@ -440,7 +526,8 @@ final class ToolbarPresentationTests: XCTestCase {
                 XCTAssertEqual(toolbar.frame.midX, container.bounds.midX, accuracy: 1)
                 XCTAssertEqual(toolbar.frame.minY, 16, accuracy: 0.5)
                 XCTAssertFalse(options.isHidden)
-                XCTAssertGreaterThanOrEqual(options.frame.minY, toolbar.frame.maxY)
+                XCTAssertEqual(options.frame.minY, toolbar.frame.maxY)
+                XCTAssertEqual(options.frame.width, toolbar.frame.width)
                 XCTAssertTrue(container.bounds.contains(options.frame), "\(size): \(options.frame)")
             }
         }
@@ -473,6 +560,19 @@ final class ToolbarPresentationTests: XCTestCase {
                     if width >= row.contentWidth { XCTAssertEqual(row.lineCount, 1, "\(tool) @\(width)") }
                     XCTAssertFalse(row.subviews.contains { $0 is NSScrollView })
                 }
+            }
+        }
+    }
+
+    func testEveryDrawingToolKeepsItsOptionsOnOneRow() throws {
+        try withDefaults(allEnabled) {
+            let overlay = OverlayView(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
+            let row = ToolOptionsRowView(frame: .zero)
+            row.overlayView = overlay
+            for tool in [AnnotationTool.pencil, .line, .arrow, .rectangle, .ellipse, .marker, .number, .measure, .loupe] {
+                row.setMaximumWidth(OverlayView.optionsCardWidth)
+                row.rebuild(for: tool)
+                XCTAssertEqual(row.lineCount, 1, "\(tool) needs \(row.contentWidth) of \(OverlayView.optionsCardWidth)")
             }
         }
     }

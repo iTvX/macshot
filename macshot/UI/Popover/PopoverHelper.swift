@@ -71,6 +71,13 @@ enum PopoverHelper {
         anchorView = nil
     }
 
+    /// Dismiss because a choice was made in the popover. The action that follows may
+    /// open a popover itself, which must not count as clicking the anchor twice.
+    static func dismissForNextAction() {
+        dismiss()
+        lastDismissedAt = .distantPast
+    }
+
     /// True if a popover was dismissed within the last `seconds` (default 0.25s).
     static func wasRecentlyDismissed(within seconds: TimeInterval = 0.25) -> Bool {
         Date().timeIntervalSince(lastDismissedAt) < seconds

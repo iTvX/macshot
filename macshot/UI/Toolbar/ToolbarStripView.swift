@@ -1,11 +1,11 @@
 import Cocoa
 
-/// The single floating annotation bar: sections of ToolbarButtonViews separated by
-/// hairline dividers, with a native More menu for the less frequent actions and for
-/// anything that does not fit the available width.
+/// The floating annotation bar: sections of ToolbarButtonViews separated by hairline
+/// dividers, with a More popover for the less frequent actions and for anything that
+/// does not fit the available width.
 class ToolbarStripView: ToolbarSurfaceView {
 
-    static let controlHeight: CGFloat = 32
+    static let controlHeight: CGFloat = ToolbarButtonView.size
     static let padding: CGFloat = 6
     static let barHeight: CGFloat = controlHeight + padding * 2
     private let spacing: CGFloat = 2
@@ -15,7 +15,14 @@ class ToolbarStripView: ToolbarSurfaceView {
     var maximumWidth: CGFloat = .greatestFiniteMagnitude {
         didSet { if abs(oldValue - maximumWidth) > 0.5 { layoutButtons() } }
     }
-    /// Indices into `buttonViews` currently offered from the More menu.
+    /// The bar is stretched to this width; the slack goes before the finish section, so
+    /// Copy stays under the pointer while the options row beneath keeps a steady width.
+    var minimumWidth: CGFloat = 0 {
+        didSet { if abs(oldValue - minimumWidth) > 0.5 { layoutButtons() } }
+    }
+    /// Shortcut shown on an action's tile in More.
+    var shortcutText: ((ToolbarButtonAction) -> String?)?
+    /// Indices into `buttonViews` currently offered from More.
     private(set) var overflowIndices: [Int] = []
     private var dividerRects: [NSRect] = []
     private(set) var buttonViews: [ToolbarButtonView] = []
@@ -187,13 +194,15 @@ class ToolbarStripView: ToolbarSurfaceView {
         overflowButton.isHidden = overflowIndices.isEmpty
 
         let items = entries(for: visible, showsMore: !overflowIndices.isEmpty)
-        let length = extent(items)
+        let natural = extent(items)
+        let length = max(natural, min(minimumWidth, maximumWidth))
         frame.size = NSSize(width: length, height: Self.barHeight)
         dividerRects.removeAll()
         var cursor = Self.padding
         for (i, item) in items.enumerated() {
             if i > 0 {
                 if items[i - 1].section != item.section {
+                    if item.section == .finish { cursor += length - natural }
                     let dividerHeight: CGFloat = 18
                     dividerRects.append(NSRect(x: cursor + (sectionGap - 1) / 2, y: (Self.barHeight - dividerHeight) / 2,
                                                width: 1, height: dividerHeight))
@@ -208,78 +217,42 @@ class ToolbarStripView: ToolbarSurfaceView {
         needsDisplay = true
     }
 
-    /// Centre x of a button in this bar's coordinates (for hanging panels from it).
-    func midX(of action: (ToolbarButtonAction) -> Bool) -> CGFloat? {
-        guard let view = buttonViews.first(where: { action($0.action) }), !view.isHidden else { return nil }
-        return view.frame.midX
-    }
-
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         ToolbarLayout.iconColor.withAlphaComponent(0.12).setFill()
         for rect in dividerRects { rect.fill() }
     }
 
-    // MARK: - More menu
-
-    private final class MenuSelection: NSObject {
-        let action: ToolbarButtonAction
-        let options: Bool
-        init(_ action: ToolbarButtonAction, options: Bool = false) { self.action = action; self.options = options }
-    }
+    // MARK: - More
 
     /// Kept separate from presentation so tests can verify that every hidden
-    /// enabled action (and its context options) remains reachable.
-    func makeOverflowMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        var previous: (section: ToolbarSection, group: Int)?
-        for index in overflowIndices {
+    /// enabled action (and its options) remains reachable.
+    func makeOverflowView() -> ToolbarOverflowView {
+        let view = ToolbarOverflowView(entries: overflowIndices.map { index in
             let button = buttonViews[index]
-            let data = buttonData[index]
-            if let previous, previous.section != data.section || previous.group != data.menuGroup {
-                menu.addItem(.separator())
-            }
-            previous = (data.section, data.menuGroup)
-            let item = NSMenuItem(title: button.tooltipText, action: #selector(performOverflow(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = MenuSelection(button.action)
-            item.state = button.isOn ? .on : .off
-            if let symbol = button.sfSymbol {
-                if let custom = ToolbarButtonView.customIcon(named: symbol, pointSize: 13, color: .black) {
-                    custom.isTemplate = true
-                    item.image = custom
-                } else {
-                    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-                }
-            }
-            if button.hasContextMenu {
-                let submenu = NSMenu()
-                let run = NSMenuItem(title: button.tooltipText, action: #selector(performOverflow(_:)), keyEquivalent: "")
-                run.target = self; run.representedObject = MenuSelection(button.action)
-                submenu.addItem(run)
-                let options = NSMenuItem(title: L("Options"), action: #selector(performOverflow(_:)), keyEquivalent: "")
-                options.target = self; options.representedObject = MenuSelection(button.action, options: true)
-                submenu.addItem(options); item.submenu = submenu
-            }
-            menu.addItem(item)
-        }
-        return menu
+            return ToolbarOverflowView.Entry(
+                action: button.action, title: button.tooltipText, symbol: button.sfSymbol, isOn: button.isOn,
+                hasOptions: button.hasContextMenu, isTool: buttonData[index].section == .tools,
+                shortcut: shortcutText?(button.action))
+        })
+        view.onSelect = { [weak self] action in self?.performOverflow { $0.onClick?(action) } }
+        view.onOptions = { [weak self] action in self?.performOverflow { $0.onRightClick?(action, $0.overflowButton) } }
+        return view
     }
 
     private func showOverflow() {
+        if PopoverHelper.toggleClosedIfOpen() { return }
         clearInteractionState()
-        let menu = makeOverflowMenu()
-        menu.appearance = effectiveAppearance
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: overflowButton)
+        let view = makeOverflowView()
+        PopoverHelper.show(view, size: view.frame.size, relativeTo: overflowButton.bounds, of: overflowButton, preferredEdge: .minY)
     }
 
-    @objc private func performOverflow(_ sender: NSMenuItem) {
-        guard let selection = sender.representedObject as? MenuSelection else { return }
+    /// Runs after the popover has gone: some actions open a popover of their own or
+    /// photograph the screen.
+    private func performOverflow(_ run: @escaping (ToolbarStripView) -> Void) {
+        PopoverHelper.dismissForNextAction()
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if selection.options { self.onRightClick?(selection.action, self.overflowButton) }
-            else { self.onClick?(selection.action) }
+            if let self { run(self) }
         }
     }
 
