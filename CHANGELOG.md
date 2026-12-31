@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.3.16 — scroll back to shorten a scroll capture (fork, 2026-12-31)
+
+- A scroll capture now ends where the page is when you press Stop. If you scroll too far, scroll back up: the rows you went past are taken out again, and the preview and size shrink as you go. Scroll down once more and they come back, without a gap or a repeat. The top stays where the capture started. Before, everything you had scrolled past stayed in the image.
+- A fast flick back up is followed too, also over large pictures. After scrolling down too fast, scrolling back up until the end of the captured part shows again picks the page up there.
+- Dragging the page's scroll bar is followed. If a key press moved the page back up just before Stop, the image ends there when that place can be recognized for certain, and otherwise stays as it was. Auto Scroll doesn't look again.
+
 ## 4.3.15 — redesigned interface (fork, 2026-12-24)
 
 Every window has a new layout, in light and dark. No function was removed.

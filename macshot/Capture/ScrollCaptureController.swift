@@ -70,6 +70,9 @@ final class ScrollCaptureController {
     private var scrollMonitorGlobal: Any?
     private var scrollMonitorLocal: Any?
     private var lastScrollActivity: TimeInterval = 0
+    /// The user's latest scrolling went up: rows scrolled past are being
+    /// taken out of the image again.
+    private var isScrollingBack = false
     private var lastGrabWasSettled = true
     /// Pause between grabs while the content moves.
     private let manualInterval: TimeInterval = 0.07
@@ -189,7 +192,9 @@ final class ScrollCaptureController {
         onSessionDone?(nil)
     }
 
-    func stopSession() {
+    /// Ends the capture and hands over the image.
+    /// - Parameter lookingAgain: false when the page is no longer on screen.
+    func stopSession(lookingAgain: Bool = true) {
         switch phase {
         case .idle, .starting:
             // The HUD and its Stop button are on screen before the first frame
@@ -198,18 +203,23 @@ final class ScrollCaptureController {
         case .active:
             phase = .finishing
             let pendingLoop = loopTask
-            // The page may still be moving under a running manual loop: take
-            // one last look so what's on screen at Stop makes it in.
-            let wasWatchingScroll = loopTask != nil && !autoScrollActive
+            // The image ends with what's on screen at Stop. Take one last
+            // look: the page may still be moving under a running loop. With
+            // the loop at rest, only something nothing here sees can have
+            // moved it (a key press), by any distance; then the look counts
+            // only if the page stitched so far shows where it is.
+            let looksOnceMore = lookingAgain && !autoScrollActive
+            let wasFollowing = loopTask != nil
             tearDownInput()
             Task { [weak self] in
                 await pendingLoop?.value
                 guard let self, self.phase == .finishing, let engine = self.engine else { return }
-                if wasWatchingScroll, let image = await self.grabber?.grab() {
+                if looksOnceMore, let image = await self.grabber?.grab() {
                     guard self.phase == .finishing else { return }
                     let covered = await self.refreshCoverage()
                     guard self.phase == .finishing else { return }
-                    _ = await engine.ingest(image, pointer: pointerRect(in: image), stitch: !covered)
+                    _ = await engine.ingest(image, pointer: pointerRect(in: image), stitch: !covered,
+                                            scrollingBack: self.isScrollingBack, onlyIfRecognised: !wasFollowing)
                 }
                 guard self.phase == .finishing else { return }
                 let finalImage = await engine.finish()
@@ -481,11 +491,12 @@ final class ScrollCaptureController {
 
     private func startManualScrollMonitors() {
         guard scrollMonitorGlobal == nil, scrollMonitorLocal == nil else { return }
-        scrollMonitorGlobal = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in
-            self?.noteScrollActivity()
+        // Drags as well: that is how a scroll bar is moved.
+        scrollMonitorGlobal = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel, .leftMouseDragged]) { [weak self] event in
+            self?.noteScrollActivity(event)
         }
         scrollMonitorLocal = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            self?.noteScrollActivity()
+            self?.noteScrollActivity(event)
             return event
         }
     }
@@ -495,8 +506,18 @@ final class ScrollCaptureController {
         if let m = scrollMonitorLocal  { NSEvent.removeMonitor(m); scrollMonitorLocal  = nil }
     }
 
-    private func noteScrollActivity() {
+    /// Whether `event` scrolls back up; nil when it doesn't scroll vertically.
+    static func scrollsBack(_ event: NSEvent) -> Bool? {
+        // A wheel's delta is how far the content moves down, with natural
+        // scrolling already applied. A scroll bar follows the pointer, whose
+        // delta is negative going up.
+        let delta = event.type == .scrollWheel ? event.scrollingDeltaY : -event.deltaY
+        return delta == 0 ? nil : delta > 0
+    }
+
+    private func noteScrollActivity(_ event: NSEvent) {
         guard phase == .active, !autoScrollActive else { return }
+        if let back = Self.scrollsBack(event) { isScrollingBack = back }
         lastScrollActivity = now
         lastGrabWasSettled = false
         ensureLoop()
@@ -515,7 +536,8 @@ final class ScrollCaptureController {
         guard phase == .active else { return }
         let covered = await refreshCoverage()
         guard phase == .active else { return }
-        let report = await engine.ingest(image, pointer: pointerRect(in: image), stitch: !covered)
+        let report = await engine.ingest(image, pointer: pointerRect(in: image), stitch: !covered,
+                                         scrollingBack: isScrollingBack)
         guard phase == .active else { return }
         lastGrabWasSettled = report.isSettled
         apply(report)
@@ -560,6 +582,7 @@ final class ScrollCaptureController {
 
     private func startAutoScroll() {
         removeManualScrollMonitors()
+        isScrollingBack = false
         autoScrollActive = true
         autoScrollNote = nil
         planner = AutoScrollPlanner(viewportPixels: viewportPixels, scale: backingScale, speed: autoScrollSpeed)

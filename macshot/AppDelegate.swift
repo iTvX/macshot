@@ -1611,7 +1611,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // like Stop does, keeping what was captured; its completion dismisses
         // the overlays.
         if let scc = scrollCaptureController {
-            scc.stopSession()
+            scc.stopSession(lookingAgain: false)
             return
         }
         dismissOverlays()
