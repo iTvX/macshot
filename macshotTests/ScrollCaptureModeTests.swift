@@ -89,4 +89,26 @@ final class ScrollCaptureModeTests: XCTestCase {
         overlay.updateScrollCaptureProgress(stripCount: 3, pixelSize: CGSize(width: 840, height: 2400))
         XCTAssertEqual(hud.frame.width, plain, "and it goes back once the status clears")
     }
+
+    /// Up is a positive wheel delta, whatever the natural scrolling setting,
+    /// and a drag of the scroll bar with a negative one.
+    @MainActor
+    func testScrollDirectionIsReadFromWheelAndScrollBar() throws {
+        func wheel(_ vertical: Int32, _ horizontal: Int32 = 0) throws -> NSEvent {
+            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                              wheel1: vertical, wheel2: horizontal, wheel3: 0))
+            return try XCTUnwrap(NSEvent(cgEvent: event))
+        }
+        func drag(_ vertical: Int64) throws -> NSEvent {
+            let event = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged,
+                                              mouseCursorPosition: .zero, mouseButton: .left))
+            event.setIntegerValueField(.mouseEventDeltaY, value: vertical)
+            return try XCTUnwrap(NSEvent(cgEvent: event))
+        }
+        XCTAssertEqual(ScrollCaptureController.scrollsBack(try wheel(12)), true)
+        XCTAssertEqual(ScrollCaptureController.scrollsBack(try wheel(-12)), false)
+        XCTAssertNil(ScrollCaptureController.scrollsBack(try wheel(0, 9)), "sideways says nothing")
+        XCTAssertEqual(ScrollCaptureController.scrollsBack(try drag(-7)), true)
+        XCTAssertEqual(ScrollCaptureController.scrollsBack(try drag(7)), false)
+    }
 }

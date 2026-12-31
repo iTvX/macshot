@@ -110,7 +110,11 @@ nonisolated final class ScrollCaptureEngine: @unchecked Sendable {
     /// - Parameter pointer: the mouse pointer's area in the grab (pixels,
     ///   top-left origin) when it is over the selection, so it isn't stitched
     ///   into the page.
-    func ingest(_ image: CGImage, pointer: CGRect? = nil, stitch: Bool) async -> Report {
+    /// - Parameter scrollingBack: the user is scrolling back up.
+    /// - Parameter onlyIfRecognised: leave the page as it is unless the rows
+    ///   stitched so far show where the grab belongs.
+    func ingest(_ image: CGImage, pointer: CGRect? = nil, stitch: Bool, scrollingBack: Bool = false,
+                onlyIfRecognised: Bool = false) async -> Report {
         await onQueue { [self] in
             guard !isDiscarded else { return Report() }
             let space = colorSpace ?? ScrollFrameAnalyzer.workingColorSpace(for: image)
@@ -129,7 +133,8 @@ nonisolated final class ScrollCaptureEngine: @unchecked Sendable {
             previousSignature = signature
             latest = (normalised, signature, pointer)
             latestIsStitched = false
-            let outcome = stitch ? stitchLatestOnQueue() : nil
+            let outcome = stitch
+                ? stitchLatestOnQueue(scrollingBack: scrollingBack, onlyIfRecognised: onlyIfRecognised) : nil
             return report(outcome: outcome, settled: settled)
         }
     }
@@ -181,10 +186,11 @@ nonisolated final class ScrollCaptureEngine: @unchecked Sendable {
         previousSignature = nil
     }
 
-    private func stitchLatestOnQueue() -> ScrollStitcher.Outcome? {
+    private func stitchLatestOnQueue(scrollingBack: Bool = false, onlyIfRecognised: Bool = false) -> ScrollStitcher.Outcome? {
         guard let stitcher, let latest, !latestIsStitched else { return nil }
         latestIsStitched = true
-        let outcome = stitcher.process(latest.image, pointer: latest.pointer)
+        let outcome = stitcher.process(latest.image, pointer: latest.pointer, scrollingBack: scrollingBack,
+                                       onlyIfRecognised: onlyIfRecognised)
         if case .scrolled = outcome { previewIsDue = true }
         return outcome
     }

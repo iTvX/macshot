@@ -98,6 +98,170 @@ final class ScrollStitcherPageTests: XCTestCase {
         assertSameRows(stitched, expected, rows: 0..<total)
     }
 
+    /// The page left above the furthest point reached: the image is the page
+    /// up to there, as if it had never gone further.
+    func testScrollingBackUpGivesTheImageOfTheShorterCapture() {
+        func frame(_ context: CGContext, _ scroll: Int) {
+            drawPage(context, scroll: scroll, height: height, columns: 90..<360)
+            drawPage(context, scroll: 0, height: height, columns: 0..<80)
+            context.setFillColor(CGColor(red: 0.2, green: 0.3, blue: 0.9, alpha: 1))
+            context.fill(CGRect(x: 0, y: height - 34, width: width, height: 34))
+        }
+        for path in [[230, 151, 151], [300, 240, 190, 151]] {
+            let stitcher = makeStitcher(image(height: height) { frame($0, 0) })
+            for position in positions.dropFirst() { stitcher.process(image(height: height) { frame($0, position) }) }
+            for position in path { stitcher.process(image(height: height) { frame($0, position) }, scrollingBack: true) }
+            let short = stitch([0, 37, 90, 151], frame: frame)
+            let image = stitcher.makeImage()!
+            XCTAssertEqual(image.height, short.height)
+            assertSameRows(image, short, rows: 0..<min(image.height, short.height))
+        }
+    }
+
+    /// A video filling a third of the frame looks different every time. The rows
+    /// around it still say where the page is, up and down.
+    func testScrollingBackPastAPlayingVideoIsFollowed() {
+        var tick = 0
+        func frame(_ position: Int) -> CGImage {
+            tick += 1
+            return image(height: height) { context in
+                drawPage(context, scroll: position, height: height)
+                for row in 0..<10 {
+                    for column in 0..<24 {
+                        let shade = CGFloat((row * 37 + column * 61 + tick * 83) % 200) / 255
+                        context.setFillColor(CGColor(red: shade, green: 1 - shade, blue: 0.5, alpha: 1))
+                        context.fill(CGRect(x: 30 + column * 12, y: 330 + row * 10 - position, width: 12, height: 10))
+                    }
+                }
+            }
+        }
+        let stitcher = makeStitcher(frame(0))
+        for position in stride(from: 50, through: 350, by: 50) { stitcher.process(frame(position)) }
+        XCTAssertEqual(stitcher.outputHeight, height + 350)
+        for (positions, back) in [([300, 230, 170], true), ([210, 280, 350, 400], false)] {
+            for position in positions {
+                stitcher.process(frame(position), scrollingBack: back)
+                XCTAssertEqual(stitcher.outputHeight, height + position)
+            }
+        }
+    }
+
+    // MARK: - Look-alike rows
+
+    /// A list whose entries all have the same icon, label and rule; only the
+    /// words tell them apart. Frame pairs that share nothing still line up.
+    private func drawList(_ context: CGContext, scroll: Int, height: Int) {
+        let entry = 44
+        for row in max(0, scroll / entry - 1)...((scroll + height) / entry + 1) {
+            var seed = UInt64(row) &* 6364136223846793005 &+ 1442695040888963407
+            func next() -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) }
+            let y = row * entry - scroll
+            context.setFillColor(CGColor(gray: 0.35, alpha: 1))
+            context.fill(CGRect(x: 14, y: y + 8, width: 26, height: 26))
+            context.fill(CGRect(x: 52, y: y + 8, width: 120, height: 9))
+            context.setFillColor(CGColor(gray: 0.8, alpha: 1))
+            context.fill(CGRect(x: 10, y: y + 42, width: 330, height: 1))
+            context.setFillColor(CGColor(gray: 0.45, alpha: 1))
+            var x = 52
+            while x < 300 {
+                let w = 8 + next() % 30
+                context.fill(CGRect(x: x, y: y + 23, width: min(w, 330 - x), height: 9))
+                x += w + 6 + next() % 8
+            }
+        }
+    }
+
+    private func listFrame(_ scroll: Int) -> CGImage { image(height: height) { drawList($0, scroll: scroll, height: height) } }
+
+    /// The list scrolled down to `end` in steps of 60.
+    private func listScrolled(to end: Int) -> ScrollStitcher {
+        let stitcher = makeStitcher(listFrame(0))
+        for position in Array(stride(from: 60, to: end, by: 60)) + [end] { stitcher.process(listFrame(position)) }
+        return stitcher
+    }
+
+    private func assertList(_ stitcher: ScrollStitcher, endsAt end: Int, file: StaticString = #filePath, line: UInt = #line) {
+        let image = stitcher.makeImage()!, total = height + end
+        XCTAssertEqual(image.height, total, file: file, line: line)
+        assertSameRows(image, self.image(height: total) { drawList($0, scroll: 0, height: total) }, rows: 0..<min(image.height, total),
+                       file: file, line: line)
+    }
+
+    /// Page Down just before Stop: the screen shares next to nothing with the
+    /// image, which has to stay as it was rather than take rows from elsewhere.
+    func testTheLastLookNeverAddsLookAlikeRows() {
+        for (end, screen) in [(420, 710), (441, 731)] {
+            let stitcher = listScrolled(to: end)
+            stitcher.process(listFrame(screen), onlyIfRecognised: true)
+            assertList(stitcher, endsAt: end)
+        }
+        // Another page altogether, as after changing tabs.
+        let stitcher = listScrolled(to: 420)
+        XCTAssertEqual(stitcher.process(image(height: height) { drawPage($0, scroll: 90, height: height) }, onlyIfRecognised: true), .lost)
+        assertList(stitcher, endsAt: 420)
+    }
+
+    /// Page Up, or a few presses of an arrow key, before Stop: the image ends
+    /// where the screen is, although no wheel said so.
+    func testTheLastLookFollowsAPageMovedByAKey() {
+        for (end, screen) in [(427, 177), (420, 0), (420, 480)] {
+            let stitcher = listScrolled(to: end)
+            stitcher.process(listFrame(screen), onlyIfRecognised: true)
+            assertList(stitcher, endsAt: screen)
+        }
+    }
+
+    /// A header that shows once the page is scrolled (Wikipedia's) covers rows
+    /// the image has without it.
+    func testTheLastLookFollowsAPageWhoseHeaderShowsLater() {
+        func frame(_ scroll: Int) -> CGImage {
+            image(height: height) { context in
+                drawList(context, scroll: scroll, height: height)
+                guard scroll > 80 else { return }
+                context.setFillColor(CGColor(gray: 0.95, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: width, height: 36))
+                context.setFillColor(CGColor(gray: 0.1, alpha: 1))
+                for x in stride(from: 12, to: 300, by: 37) { context.fill(CGRect(x: x, y: 12, width: 21, height: 12)) }
+            }
+        }
+        for (screen, end) in [(300, 300), (730, 420)] {
+            let stitcher = makeStitcher(frame(0))
+            for position in stride(from: 60, through: 420, by: 60) { stitcher.process(frame(position)) }
+            stitcher.process(frame(screen), onlyIfRecognised: true)
+            assertList(stitcher, endsAt: end)
+        }
+    }
+
+    func testTheLastLookBeforeAnyScrollingKeepsTheFirstFrame() {
+        let stitcher = makeStitcher(listFrame(0))
+        XCTAssertEqual(stitcher.process(listFrame(120), onlyIfRecognised: true), .lost)
+        assertList(stitcher, endsAt: 0)
+    }
+
+    /// Back up, then down again in uneven steps past the furthest point.
+    func testComingDownAgainIsNotMisledByLookAlikeRows() {
+        for end in [427, 434] {
+            let stitcher = listScrolled(to: end)
+            for step in [-90, -200] { stitcher.process(listFrame(end + step), scrollingBack: true) }
+            for step in [-60, 120, 190] { stitcher.process(listFrame(end + step)) }
+            assertList(stitcher, endsAt: end + 190)
+        }
+    }
+
+    /// Too fast, then back up as the HUD asks: the page stays lost, and says
+    /// so, until it really overlaps the image again.
+    func testALostPageIsNotFoundAmongLookAlikeRows() {
+        let end = 559, stitcher = listScrolled(to: end)
+        for step in [1010, 1110] { XCTAssertEqual(stitcher.process(listFrame(end + step)), .lost) }
+        for step in [950, 810, 330] {
+            XCTAssertEqual(stitcher.process(listFrame(end + step), scrollingBack: true), .lost, "\(step) further down")
+            XCTAssertTrue(stitcher.isLost)
+        }
+        XCTAssertEqual(stitcher.process(listFrame(end + 70), scrollingBack: true), .scrolled(shift: 70, appendedRows: 70))
+        XCTAssertFalse(stitcher.isLost)
+        assertList(stitcher, endsAt: end + 70)
+    }
+
     /// A translucent navbar stays at the top once; everything below it is the page.
     func testTranslucentNavbarAppearsOnce() {
         let navbar = 40
