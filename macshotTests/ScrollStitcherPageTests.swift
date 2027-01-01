@@ -187,6 +187,175 @@ final class ScrollStitcherPageTests: XCTestCase {
                        file: file, line: line)
     }
 
+    /// Evenly spaced lines of small characters, as in a listing. `label` is
+    /// what every line begins with; the rest differs from line to line.
+    private func drawListing(_ context: CGContext, scroll: Int, height: Int, pitch: Int, label: Int = 0) {
+        context.setFillColor(CGColor(gray: 0.15, alpha: 1))
+        for row in max(0, scroll / pitch - 1)...((scroll + height) / pitch + 1) {
+            var seed: UInt64 = 0
+            func next() -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) }
+            func start(_ value: Int) { seed = UInt64(value + 1) &* 6364136223846793005 &+ 1442695040888963407 }
+            func character(_ index: Int) {
+                let shape = next()
+                for cell in 0..<12 where shape >> cell & 1 == 1 {
+                    context.fill(CGRect(x: 10 + index * 8 + cell % 3 * 2, y: row * pitch - scroll + 3 + cell / 3 * 2, width: 2, height: 2))
+                }
+            }
+            start(-1)
+            for index in 0..<label { character(index) }
+            start(row)
+            for index in label..<(label + 4 + next() % (38 - label)) { character(index) }
+        }
+    }
+
+    /// Entries of a list that are the same but for the number in them.
+    private func drawEntries(_ context: CGContext, scroll: Int, height: Int) {
+        let entry = 96
+        for row in max(0, scroll / entry - 1)...((scroll + height) / entry + 1) {
+            let y = row * entry - scroll
+            context.setFillColor(CGColor(gray: 0.4, alpha: 1))
+            context.fill(CGRect(x: 12, y: y + 10, width: 60, height: 60))
+            context.setFillColor(CGColor(gray: 0.15, alpha: 1))
+            for (line, widths) in [[40, 22, 61, 34], [70, 31, 18, 52], [25, 48, 39]].enumerated() {
+                var x = 140
+                for width in widths { context.fill(CGRect(x: x, y: y + 12 + line * 22, width: width, height: 10)); x += width + 7 }
+            }
+            var seed = UInt64(row) &* 6364136223846793005 &+ 1442695040888963407
+            for digit in 0..<3 {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                for cell in 0..<15 where seed >> (40 + cell) & 1 == 1 {
+                    context.fill(CGRect(x: 88 + digit * 12 + cell % 3 * 3, y: y + 12 + cell / 3 * 3, width: 3, height: 3))
+                }
+            }
+        }
+    }
+
+    /// The page scrolled through `positions`, compared with the page in one piece.
+    private func assertStitches(_ positions: [Int], _ name: String, file: StaticString = #filePath, line: UInt = #line,
+                                draw: @escaping (CGContext, Int, Int) -> Void) {
+        let total = height + positions.max()!
+        let result = stitch(positions) { draw($0, $1, self.height) }, page = image(height: total) { draw($0, 0, total) }
+        XCTAssertEqual(result.height, total, name, file: file, line: line)
+        XCTAssertTrue(result.height == total && pixels(result, rows: 0..<total) == pixels(page, rows: 0..<total),
+                      "\(name): rows are wrong", file: file, line: line)
+    }
+
+    /// The matcher first looks at rows averaged in fours. Lines this evenly
+    /// spaced average into something else unless the step is a multiple of
+    /// four, and then a wrong place looked best.
+    func testEvenlySpacedLinesAreFollowedAtAnyStep() {
+        for (pitch, label, step) in [(13, 12, 77), (14, 20, 133), (17, 0, 171), (17, 12, 90), (18, 20, 119), (19, 12, 41), (21, 12, 90)] {
+            assertStitches([0, step, 2 * step], "lines \(pitch) apart, step \(step)") {
+                self.drawListing($0, scroll: $1, height: $2, pitch: pitch, label: label)
+            }
+        }
+    }
+
+    /// Only the number says which entry it is, so every entry fits in several
+    /// places nearly as well.
+    func testEntriesThatDifferByANumberAreFollowed() {
+        for step in [96, 133, 171] {
+            assertStitches([0, 40, 40 + step, 40 + 2 * step, 70 + 2 * step], "step \(step)") {
+                self.drawEntries($0, scroll: $1, height: $2)
+            }
+        }
+    }
+
+    /// Page Down, Home or a click on a link while the capture runs, which no
+    /// wheel told of: the screen shares little or nothing with the image. That
+    /// has to be said, not covered up with content that looks alike, and once
+    /// the page is back the capture goes on.
+    func testAPageThatJumpsIsNotJoinedToLookAlikeContent() {
+        let pages: [(String, (CGContext, Int, Int) -> Void)] = [
+            ("list", { self.drawList($0, scroll: $1, height: $2) }),
+            ("entries", { self.drawEntries($0, scroll: $1, height: $2) }),
+            ("lines", { self.drawListing($0, scroll: $1, height: $2, pitch: 17, label: 12) }),
+        ]
+        for (name, draw) in pages {
+            func frame(_ scroll: Int) -> CGImage { image(height: height) { draw($0, scroll, height) } }
+            for (end, jumps) in [(127, [290, 440]), (321, [-261, 300])] {
+                for jump in jumps {
+                    let stitcher = makeStitcher(frame(0))
+                    for position in Array(stride(from: 90, to: end, by: 90)) + [end] { stitcher.process(frame(position)) }
+                    XCTAssertEqual(stitcher.process(frame(end + jump)), .lost, "\(name) at \(end), jump \(jump)")
+                    stitcher.process(frame(end + 50))
+                    let image = stitcher.makeImage()!, total = height + end + 50
+                    XCTAssertTrue(image.height == total && pixels(image, rows: 0..<total)
+                                  == pixels(self.image(height: total) { draw($0, 0, total) }, rows: 0..<total),
+                                  "\(name) at \(end), jump \(jump): the image is spoiled")
+                }
+            }
+        }
+    }
+
+    /// Too fast down such a list, then back up: a few rows that every entry has
+    /// say nothing about which entry the screen shows.
+    func testALostListIsFoundAgainOnlyWhereTheNumbersFit() {
+        func frame(_ scroll: Int) -> CGImage { image(height: height) { drawEntries($0, scroll: scroll, height: height) } }
+        let end = 189
+        let stitcher = makeStitcher(frame(0))
+        for position in [90, end] { stitcher.process(frame(position)) }
+        for step in [810, 1010] { XCTAssertEqual(stitcher.process(frame(end + step)), .lost) }
+        for step in [860, 650, 450, 330] {
+            XCTAssertEqual(stitcher.process(frame(end + step), scrollingBack: true), .lost, "\(step) further down from \(end)")
+        }
+        stitcher.process(frame(end + 60), scrollingBack: true)
+        stitcher.process(frame(end + 130))
+        let result = stitcher.makeImage()!, total = height + end + 130
+        XCTAssertEqual(result.height, total)
+        assertSameRows(result, image(height: total) { drawEntries($0, scroll: 0, height: total) }, rows: 0..<min(result.height, total))
+    }
+
+    /// A browser shows what scrolled into view before it has drawn it: the lower
+    /// end of the frame is still background, through the middle of a line.
+    func testRowsDrawnAFrameLateAreNotMissing() {
+        // A bullet at some lines, in columns that are blank otherwise.
+        func draw(_ context: CGContext, scroll: Int, height: Int) {
+            drawPage(context, scroll: scroll, height: height, columns: 40..<width)
+            context.setFillColor(CGColor(gray: 0.1, alpha: 1))
+            for row in [3, 11, 16, 20] { context.fill(CGRect(x: 20, y: row * 22 + 7 - scroll, width: 6, height: 6)) }
+        }
+        func frame(_ scroll: Int, missing: Int = 0) -> CGImage {
+            image(height: height) { context in
+                draw(context, scroll: scroll, height: height)
+                context.setFillColor(CGColor(gray: 1, alpha: 1))
+                context.fill(CGRect(x: 0, y: height - missing, width: width, height: missing))
+            }
+        }
+        func assertPage(_ frames: [CGImage], endsAt end: Int, _ name: String, line: UInt = #line) {
+            let stitcher = makeStitcher(frames[0])
+            for frame in frames.dropFirst() { stitcher.process(frame) }
+            let result = stitcher.makeImage()!, total = height + end
+            XCTAssertEqual(result.height, total, name, line: line)
+            assertSameRows(result, image(height: total) { draw($0, scroll: 0, height: total) }, rows: 0..<min(result.height, total), line: line)
+        }
+        assertPage([frame(0), frame(90, missing: 52), frame(170), frame(230)], endsAt: 230, "drawn in the next frame")
+        assertPage([frame(0), frame(90, missing: 70), frame(150, missing: 130), frame(200)], endsAt: 200, "two frames late")
+        assertPage([frame(0), frame(90), frame(170, missing: 61), frame(170)], endsAt: 170, "drawn once the page rests")
+    }
+
+    /// Something that floats over the page where a strip ended in a gap between
+    /// two lines isn't the page drawn late.
+    func testABoxOverABlankIsNotTakenForLateRows() {
+        func frame(_ scroll: Int, box: Bool = false) -> CGImage {
+            image(height: height) { context in
+                context.saveGState()
+                // Lines only above and below a gap of 60 rows.
+                context.clip(to: [CGRect(x: 0, y: -scroll, width: width, height: 340), CGRect(x: 0, y: 400 - scroll, width: width, height: 900)])
+                drawPage(context, scroll: scroll, height: height)
+                context.restoreGState()
+                guard box else { return }
+                context.setFillColor(CGColor(gray: 0.3, alpha: 1))
+                context.fill(CGRect(x: 40, y: 300 - scroll, width: 200, height: 90))
+            }
+        }
+        let stitcher = makeStitcher(frame(0))
+        for next in [frame(90), frame(150, box: true), frame(210)] { stitcher.process(next) }
+        let result = stitcher.makeImage()!
+        XCTAssertEqual(result.height, height + 210)
+        XCTAssertEqual(pixels(result, rows: 345..<390), pixels(image(height: height) { _ in }, rows: 0..<45), "the gap stays empty")
+    }
+
     /// Page Down just before Stop: the screen shares next to nothing with the
     /// image, which has to stay as it was rather than take rows from elsewhere.
     func testTheLastLookNeverAddsLookAlikeRows() {
