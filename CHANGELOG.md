@@ -6,6 +6,7 @@
 - If a key press or a link moves the page while you capture, rows from elsewhere are no longer joined on because they look alike. The image stays as it was, "Scrolled too fast" shows, and the capture goes on once the page is back.
 - After scrolling too fast in a list whose entries look alike, the warning now stays until you are really back at the captured part.
 - Lines that all begin with the same words are no longer taken for a bar pinned to the bottom, which could leave out rows after a large step.
+- Browsers show newly scrolled rows blank for a moment before they draw them. A line caught at that moment was missing from the image. It is now filled in from the frames that follow.
 
 ## 4.3.16 — scroll back to shorten a scroll capture (fork, 2026-12-31)
 

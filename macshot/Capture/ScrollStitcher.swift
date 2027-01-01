@@ -115,6 +115,8 @@ nonisolated final class ScrollStitcher {
     /// that content uncovered and it is copied over the pointer from there.
     private var pointerHoles: [CGRect] = []
     private var firstFramePointerChecked = false
+    /// Strips that end in rows the page hadn't drawn yet.
+    private var lateRows = ScrollLateRows()
 
     /// Rows scrolled back up that must come down again before anything new.
     /// While there are any, the image ends that far above the canvas's bottom.
@@ -245,6 +247,7 @@ nonisolated final class ScrollStitcher {
         if let evidence = match.evidence, match.shift != 0 {
             repeatsExactly = evidence.isCertain || (repeatsExactly && evidence.findsUniquePieces(oneIn: 20))
         }
+        drawLateRows(from: frame, top: start.top + match.shift, pointer: pointer)
         if start.top != referenceTop {
             reference = start.frame
             self.referenceSamples = start.samples
@@ -420,6 +423,7 @@ nonisolated final class ScrollStitcher {
         }
         appendedStrips += 1
         (placedFrame, placedTop) = (frame, frameTop)
+        lateRows.appended((canvas.rows - newRows)..<canvas.rows, to: canvas, columns: sampledContentColumns)
         for paste in pastes where CGFloat(frameTop) + paste.minY < CGFloat(firstFrameRows) {
             pastedFirstFrameColumns.append(Self.clampedRange(max(0, Int(paste.minX)), min(frame.width, Int(paste.maxX.rounded(.up)))))
         }
@@ -952,6 +956,30 @@ nonisolated final class ScrollStitcher {
             }
         }
         return true
+    }
+
+    /// Copies rows that were blank when they were appended from `frame`, whose
+    /// top is at image row `top`, if it shows them drawn.
+    private func drawLateRows(from frame: CGImage, top: Int, pointer: CGRect?) {
+        guard !lateRows.isEmpty, let pixels = ScrollPixels(frame) else { return }
+        let shown = Self.clampedRange(top + max(topBand, headerRows ?? 0), top + frameHeight - bottomRows)
+        for rows in lateRows.drawn(in: pixels, top: top, visible: shown, columns: sampledContentColumns, canvas: canvas) {
+            for span in ScrollLateRows.scrollingColumns(beside: rows, in: pixels, top: top, visible: shown, canvas: canvas,
+                                                        before: ScrollPixels(reference)) {
+                let rect = CGRect(x: span.lowerBound, y: rows.lowerBound - top, width: span.count, height: rows.count)
+                guard !(pointer.map { rect.intersects($0) } ?? false), let piece = frame.cropping(to: rect) else { continue }
+                _ = draw(piece, at: rect.offsetBy(dx: 0, dy: CGFloat(top)))
+            }
+        }
+    }
+
+    /// At most a few hundred of the columns that scroll, without a scroll bar
+    /// at the right edge. A short heading may be all there is at the left.
+    private var sampledContentColumns: [Int] {
+        let columns = contentColumns.clamped(to: 0..<max(0, width - ScrollLateRows.scrollBarWidth(in: width)))
+            .filter { sideScores.count != width || sideScores[$0] <= 0.2 }
+        let step = max(1, columns.count / 400)
+        return stride(from: 0, to: columns.count, by: step).map { columns[$0] }
     }
 
     // MARK: - Canvas writes
