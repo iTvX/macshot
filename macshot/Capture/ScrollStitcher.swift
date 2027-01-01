@@ -134,6 +134,9 @@ nonisolated final class ScrollStitcher {
     /// Rows of a sticky header, which every pair sees. One pair may take the
     /// rows down to a playing video for one.
     private var headerRows: Int?
+    /// The page has shown the same pixels again when it scrolled, so a frame
+    /// that shows none of them again isn't one of its next.
+    private var repeatsExactly = false
     /// The latest frame that moved too little to become the reference. Kept
     /// so a capture that ends on a small final scroll still ends there.
     private var tail: (frame: CGImage, pointer: CGRect?)?
@@ -219,6 +222,17 @@ nonisolated final class ScrollStitcher {
         } else if isRevisiting, let match = found, !isBorneOut(match, from: start.top, by: locator) {
             found = nil
         }
+        // Nor is anything new added on looks alone, least of all after a jump or
+        // while it isn't known where the page is.
+        if let match = found, !isRevisiting || start.top + match.shift > furthestTop, let evidence = match.evidence,
+           evidence.isLookAlike(repeatingExactly: repeatsExactly,
+                                isFarAhead: isLost || (hint > 0 && match.shift > 2 * hint + frameHeight / 6)) { found = nil }
+        if let match = found, match.shift > 0 {
+            // More came in than the frame shows above what is pinned: rows
+            // went by under it that no frame has.
+            let new = start.top + match.shift - furthestTop
+            if new > frameHeight - (geometryDecided ? bottomRows : pinnedBottom(match)) { found = nil }
+        }
         guard let match = found else {
             // Keep the reference: a transient mismatch usually resolves on a
             // later frame, and the page is never continued across a gap.
@@ -228,6 +242,9 @@ nonisolated final class ScrollStitcher {
         }
         consecutiveFailures = 0
         isLost = false
+        if let evidence = match.evidence, match.shift != 0 {
+            repeatsExactly = evidence.isCertain || (repeatsExactly && evidence.findsUniquePieces(oneIn: 20))
+        }
         if start.top != referenceTop {
             reference = start.frame
             self.referenceSamples = start.samples
@@ -671,10 +688,15 @@ nonisolated final class ScrollStitcher {
         return gap > 0 ? min(gap, frameHeight / 3) : 0
     }
 
+    private func pinnedBottom(_ match: ScrollFrameMatcher.Match) -> Int {
+        guard handlesPinnedContent else { return 0 }
+        return max(Self.heldRows(match.staticBottomRows, height: frameHeight), translucentBottomRows(match))
+    }
+
     private func decideGeometry(_ match: ScrollFrameMatcher.Match) {
         geometryDecided = true
         guard handlesPinnedContent else { return }
-        bottomRows = max(Self.heldRows(match.staticBottomRows, height: frameHeight), translucentBottomRows(match))
+        bottomRows = pinnedBottom(match)
         // The first frame's own banner is replaced by the final frame's at the end.
         if bottomRows > 0 {
             truncate(to: frameHeight - bottomRows)

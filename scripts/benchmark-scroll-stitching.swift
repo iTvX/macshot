@@ -1,5 +1,5 @@
 // Scroll stitching on recorded frames, without a screen or permissions.
-// Build: swiftc -O -swift-version 5 -default-isolation MainActor -parse-as-library macshot/Capture/{ScrollFrameAnalyzer,ScrollFrameMatcher,ScrollPageLocator,ScrollStitcher}.swift scripts/benchmark-scroll-stitching.swift -o /tmp/macshot-scroll-benchmark
+// Build: swiftc -O -swift-version 5 -default-isolation MainActor -parse-as-library macshot/Capture/{ScrollFrameAnalyzer,ScrollFrameMatcher,ScrollPageLocator,ScrollRowVote,ScrollStitcher}.swift scripts/benchmark-scroll-stitching.swift -o /tmp/macshot-scroll-benchmark
 // Run: /tmp/macshot-scroll-benchmark <frames-directory>... [--output <directory>]
 //
 // Each directory holds one capture: PNG grabs of the same region named so they

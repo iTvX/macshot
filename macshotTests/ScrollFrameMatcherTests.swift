@@ -275,4 +275,101 @@ final class ScrollFrameMatcherTests: XCTestCase {
         XCTAssertEqual(result?.shift, 70)
         XCTAssertLessThanOrEqual(result?.staticBottomRows ?? .max, 32)
     }
+
+    /// A listing whose lines all begin with the same words, scrolled by a
+    /// whole number of lines: the beginnings line up in place all over the
+    /// frame, as a banner's rows do. Holding them back skipped the rows that
+    /// scrolled by under the banner that wasn't there.
+    func testLinesThatBeginAlikeAreNotAPinnedBanner() {
+        for (pitch, lines) in [(12, 6), (12, 13), (13, 6), (13, 9), (14, 9), (14, 12), (15, 3), (17, 3)] {
+            let result = match(300, 300 + pitch * lines) { context, scroll in
+                for row in (scroll / pitch - 1)...((scroll + self.height) / pitch + 1) {
+                    var seed = UInt64(row) &* 6364136223846793005 &+ 1442695040888963407
+                    func next() -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) }
+                    let y = row * pitch - scroll
+                    context.setFillColor(CGColor(gray: 0.15, alpha: 1))
+                    for (x, width) in [(12, 34), (52, 21), (79, 46), (131, 17), (154, 38)] {
+                        context.fill(CGRect(x: x, y: y + 4, width: width, height: 9))
+                    }
+                    var x = 200
+                    for _ in 0..<(1 + next() % 4) { let w = 9 + next() % 40; context.fill(CGRect(x: x, y: y + 4, width: w, height: 9)); x += w + 7 }
+                }
+            }
+            XCTAssertEqual(result?.shift, pitch * lines, "\(lines) lines of \(pitch)")
+            XCTAssertEqual(result?.staticBottomRows, 0, "\(lines) lines of \(pitch)")
+        }
+    }
+
+    // MARK: - Rows found again
+
+    private func vote(_ from: Int, _ to: Int, _ draw: @escaping (CGContext, Int) -> Void) -> ScrollRowVote {
+        let previous = frame { draw($0, from) }, current = frame { draw($0, to) }, band = 0...(current.columnCount - 1)
+        return ScrollRowVote(previous: ScrollFrameMatcher.features(previous, band: band),
+                             current: ScrollFrameMatcher.features(current, band: band), within: -height / 2...(height - 16))
+    }
+
+    func testRowsFoundAgainGiveTheShift() {
+        for shift in [23, 41, 122, 233, -61] {
+            let vote = vote(300, 300 + shift) { self.drawPage($0, scroll: $1) }
+            XCTAssertEqual(vote.certain, shift)
+            XCTAssertFalse(vote.evidence(at: shift, level: 10).isLookAlike(repeatingExactly: true, isFarAhead: true))
+        }
+    }
+
+    /// A video that plays takes part of the page: what it shows is new in
+    /// every frame, but the text beside it is found again.
+    func testAVideoThatPlaysDoesNotHideTheShift() {
+        let result = match(300, 377, hint: 30) { context, scroll in
+            self.drawPage(context, scroll: scroll, columns: 0..<300)
+            var seed = UInt64(scroll)
+            for y in stride(from: 40, to: 260, by: 4) { for x in stride(from: 310, to: 390, by: 5) {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                context.setFillColor(CGColor(gray: CGFloat((seed >> 33) % 97) / 97, alpha: 1))
+                context.fill(CGRect(x: x, y: y, width: 5, height: 4))
+            } }
+        }
+        XCTAssertEqual(result?.shift, 77)
+        XCTAssertEqual(result?.evidence?.isLookAlike(repeatingExactly: true, isFarAhead: true), false)
+    }
+
+    /// Nothing of the frame before is in this one: no shift is certain, and
+    /// one that joins them anyway is refused.
+    func testAPageThatJumpedGivesNoShift() {
+        let vote = vote(300, 900) { self.drawPage($0, scroll: $1) }
+        XCTAssertNil(vote.certain)
+        for shift in [24, 60, 144] {
+            XCTAssertTrue(vote.evidence(at: shift, level: 10).isLookAlike(repeatingExactly: true, isFarAhead: false), "\(shift)")
+        }
+    }
+
+    /// Some apps scroll by fractions of a pixel and draw the text anew there:
+    /// no row is the same again, but half a row off nearly all of it fits.
+    func testHalfARowOffIsStillFollowed() {
+        func half(_ doubled: Int) -> ScrollFrameMatcher.Samples {
+            frame { context in
+                context.saveGState()
+                // Smooth edges stand in for how text is drawn between pixels.
+                context.translateBy(x: 0, y: doubled % 2 == 0 ? 0 : -0.5)
+                self.drawPage(context, scroll: doubled / 2)
+                context.restoreGState()
+            }
+        }
+        for doubled in [63, 155, 241] {
+            let result = ScrollFrameMatcher.match(previous: half(600), current: half(600 + doubled), hint: 40)
+            XCTAssertEqual(Double(result?.shift ?? -999), Double(doubled) / 2, accuracy: 1)
+            XCTAssertEqual(result?.evidence?.isLookAlike(repeatingExactly: true, isFarAhead: true), false)
+        }
+    }
+
+    /// A box that moves by itself on a page at rest isn't the page scrolling.
+    func testAMovingBoxOnAPageAtRestGivesNoShift() {
+        let vote = vote(0, 40) { context, moved in
+            self.drawPage(context, scroll: 300)
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 60, y: 100 + moved, width: 120, height: 60))
+            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            for i in 0..<5 { context.fill(CGRect(x: 66 + i * 21, y: 106 + moved + i * 9, width: 15, height: 7)) }
+        }
+        XCTAssertNil(vote.certain)
+    }
 }

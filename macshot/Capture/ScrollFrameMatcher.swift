@@ -84,6 +84,9 @@ nonisolated enum ScrollFrameMatcher {
         /// sidebar catching up or coming to a stop): strong evidence, unlike
         /// a column that merely looked still in this pair.
         var divergentSides: [Range<Int>] = []
+        /// What of the previous frame is found again at `shift`; nil when the
+        /// frames are the same picture (fork).
+        var evidence: ScrollRowVote.Evidence?
     }
 
     /// Below this mean per-sample difference a column or row counts as unchanged.
@@ -118,8 +121,12 @@ nonisolated enum ScrollFrameMatcher {
         // implausible; such "matches" come from look-alike content across a
         // thin overlap and would swallow the rows that follow.
         let maximumBackShift = height / 2
-        let candidates = coarseCandidates(prev: prev, cur: cur, maximumShift: maximumShift,
+        var candidates = coarseCandidates(prev: prev, cur: cur, maximumShift: maximumShift,
                                           maximumBackShift: maximumBackShift, level: level)
+        // The coarse search can miss the true shift (fork rule).
+        let vote = ScrollRowVote(previous: prev, current: cur, within: -maximumBackShift...maximumShift)
+        for shift in vote.certain.map({ [$0] }) ?? vote.shifts
+        where !candidates.contains(where: { abs($0 - shift) <= 6 }) { candidates.append(shift) }
         var best: (shift: Int, cost: Float)?
         var scored: [(shift: Int, cost: Float)] = []
         for candidate in candidates {
@@ -129,7 +136,9 @@ nonisolated enum ScrollFrameMatcher {
                 if best == nil || cost < best!.cost { best = (shift, cost) }
             }
         }
-        guard var chosen = best else { return nil }
+        guard var chosen = best ?? (vote.certain ?? vote.closest(within: -maximumBackShift...maximumShift)).map({ ($0, 0) }) else {
+            return nil
+        }
 
         // Final choice on the parts of the frame that some candidate explains.
         // A playing video, an animation or an overlay changes no matter how the
@@ -140,6 +149,7 @@ nonisolated enum ScrollFrameMatcher {
             centers.append(entry.shift)
             if centers.count == 5 { break }
         }
+        if let certain = vote.certain, centers.allSatisfy({ abs($0 - certain) > 3 }) { centers.append(certain) }
         if !centers.contains(0) { centers.append(0) }
         if (-maximumBackShift...maximumShift).contains(hint), centers.allSatisfy({ abs($0 - hint) > 3 }) { centers.append(hint) }
         let (unexplained, mismatch) = unexplainedBlocks(prev: prev, cur: cur, centers: centers, groups: groups, level: level)
@@ -155,6 +165,12 @@ nonisolated enum ScrollFrameMatcher {
             chosen = robust
             scored = masked
         }
+        // Rows found again pixel for pixel leave nothing to weigh: neither the
+        // cost of the few blocks two shifts share nor the motion before says
+        // more (fork rule).
+        let certain = vote.certain ?? (vote.evidence(at: chosen.shift, level: level).similar < 0.5
+            ? vote.closest(within: -maximumBackShift...maximumShift) : nil)
+        if let certain { (chosen, scored) = ((certain, 0), []) }
         // A jump far beyond the recent motion across a thin overlap is how a
         // full-width playing video or look-alike content fools the search
         // (Reddit: +1420 px between two 50 ms grabs). If a shift in line with
@@ -165,7 +181,7 @@ nonisolated enum ScrollFrameMatcher {
         // then skipped as already seen). Either keeps to the steady motion if
         // that explains the frames nearly as well; otherwise a jump back is
         // refused, and a jump ahead must match clearly.
-        if hint > 0 {
+        if hint > 0, certain == nil {
             let plausible = 2 * hint + height / 6
             if chosen.shift > plausible || chosen.shift < -height / 6 {
                 if let steady = scored.filter({ (0...plausible).contains($0.shift) }).min(by: { $0.cost < $1.cost }),
@@ -196,12 +212,12 @@ nonisolated enum ScrollFrameMatcher {
             let all = ties + [chosen]
             chosen = all.min { abs($0.shift - hint) < abs($1.shift - hint) }!
         }
-        if chosen.shift != 0,
+        if chosen.shift != 0, certain == nil,
            let still = scored.first(where: { $0.shift == 0 })?.cost
                 ?? bodyCost(prev: prev, cur: cur, shift: 0, rowStep: 1, level: level),
            still < chosen.cost + 0.1 * level {
             // Not moving explains the frames about as well: don't invent a scroll.
-            return Match(shift: 0, band: band, staticBottomRows: 0, fixedSides: [])
+            return Match(shift: 0, band: band, staticBottomRows: 0, fixedSides: [], evidence: vote.evidence(at: 0, level: level))
         }
         let bottom = chosen.shift > 0 ? pinnedBottomRows(previous, current, band: band, shift: chosen.shift) : 0
         let atShift = blockCosts(prev: prev, cur: cur, shift: chosen.shift, groups: groups)
@@ -214,6 +230,7 @@ nonisolated enum ScrollFrameMatcher {
         var result = Match(shift: chosen.shift, band: band, staticBottomRows: bottom,
                            fixedSides: fixedSides(previous, current, band: band, change: change, shift: chosen.shift,
                                                   rows: sideTop..<sideBottom))
+        result.evidence = vote.evidence(at: chosen.shift, level: level)
         let step = Double(current.width) / Double(current.columnCount)
         result.bandPixels = Int(Double(band.lowerBound) * step)..<min(current.width, Int((Double(band.upperBound + 1) * step).rounded(.up)))
         if chosen.shift > 0 {
@@ -886,6 +903,22 @@ nonisolated enum ScrollFrameMatcher {
             if offset - max(highest, 0) > gap { break }
         }
         guard highest >= 0, hits >= 3, let columns = pinnedColumns else { return 0 }
+        // Lines of evenly spaced text can land where others were and begin with
+        // the same words (a listing of functions). But what was there before
+        // scrolled on into this frame, and a banner doesn't (fork rule).
+        var lines = 0, scrolled = 0
+        for row in max(shift, current.height - 1 - highest)..<current.height where shift > 0 {
+            var low: Float = 255, high: Float = 0, missed = 0
+            for column in columns {
+                let value = previous.value(row, column)
+                low = min(low, value); high = max(high, value)
+                if abs(value - current.value(row - shift, column)) >= unchangedThreshold { missed += 1 }
+            }
+            guard high - low > 24 else { continue }
+            lines += 1
+            if missed * 10 <= columns.count { scrolled += 1 }
+        }
+        guard scrolled * 2 <= lines else { return 0 }
         // Above its highest line of content a banner usually has plain padding:
         // still pinned, just without detail. Follow the same columns up while
         // they stay unchanged.

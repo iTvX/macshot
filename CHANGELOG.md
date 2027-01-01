@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.3.17 — scroll captures of lists and code come out right (fork, 2026-12-31)
+
+- Evenly spaced lines (code listings, API references, tables, long lists) could be joined at the wrong place, so that lines were missing or showed twice, with nothing to tell you. This depended on how far each step of the wheel went. macshot now recognizes the rows that were already on screen pixel by pixel, and joins the image there.
+- If a key press or a link moves the page while you capture, rows from elsewhere are no longer joined on because they look alike. The image stays as it was, "Scrolled too fast" shows, and the capture goes on once the page is back.
+- After scrolling too fast in a list whose entries look alike, the warning now stays until you are really back at the captured part.
+- Lines that all begin with the same words are no longer taken for a bar pinned to the bottom, which could leave out rows after a large step.
+
 ## 4.3.16 — scroll back to shorten a scroll capture (fork, 2026-12-31)
 
 - A scroll capture now ends where the page is when you press Stop. If you scroll too far, scroll back up: the rows you went past are taken out again, and the preview and size shrink as you go. Scroll down once more and they come back, without a gap or a repeat. The top stays where the capture started. Before, everything you had scrolled past stayed in the image.

@@ -165,15 +165,24 @@ nonisolated struct ScrollPageLocator {
         // Content that repeats fits in several places: leave it to the matcher.
         guard places.count <= Self.maximumPlaces else { return nil }
         let tops = places.compactMap { closest(in: ($0.rows.lowerBound - 1)...($0.rows.upperBound + 1)) }
-        guard tops.count > 1 || exactly else { return tops.first }
         // What changed since differs at every place; the right one has only that.
         let ranked = tops.map { (top: $0, differing: differingRows(at: $0)) }.sorted { $0.differing < $1.differing }
         guard let first = ranked.first, ranked.count == 1 || ranked[1].differing >= first.differing + 0.04 else { return nil }
-        if exactly {
-            let compared = closeRows.filter { (0..<canvas.rows).contains(first.top + $0) }.count
-            guard first.differing <= 0.02, compared * 2 >= closeRows.count else { return nil }
-        }
+        // Rows that are in one place only say that it is this one. In a list
+        // whose entries differ by a number there may be none, and where less
+        // than half of the frame can be compared, the number may just not be in
+        // that part: then hardly anything may differ.
+        let compared = closeRows.filter { (0..<canvas.rows).contains(first.top + $0) }.count
+        guard exactly || ranked.count > 1 || !isRecognised(at: first.top) else { return first.top }
+        guard compared * 2 >= closeRows.count else { return nil }
+        if exactly || !isRecognised(at: first.top), first.differing > 0.02 { return nil }
         return first.top
+    }
+
+    /// Whether rows that fit nowhere else fit with the frame's top at `top`.
+    private func isRecognised(at top: Int) -> Bool {
+        guard reach.contains(top) else { return false }
+        return probes.indices.filter { probes[$0].weight == 1 && fits[$0 * reach.count + top - reach.lowerBound] }.count >= 2
     }
 
     /// More places than this that fit about equally are a pattern.
